@@ -14,6 +14,7 @@ target_include_directories(${EXAMPLE_PROJECT_NAME}
   $<TARGET_PROPERTY:gm-phd,INTERFACE_INCLUDE_DIRECTORIES>
   ${Python3_INCLUDE_DIRS}
   ${Python3_NumPy_INCLUDE_DIRS}
+  utils
 )
 
 target_link_libraries(${EXAMPLE_PROJECT_NAME}
