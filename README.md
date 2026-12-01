@@ -9,7 +9,9 @@ Multi-object tracking without explicit data association.
 [![C++](https://img.shields.io/badge/C%2B%2B-26-00599C?logo=cplusplus&logoColor=white)](https://isocpp.org/)
 [![CMake](https://img.shields.io/badge/CMake-%E2%89%A53.22-064F8C?logo=cmake&logoColor=white)](https://cmake.org/)
 [![Eigen](https://img.shields.io/badge/Eigen-linear%20algebra-1D3557)](https://eigen.tuxfamily.org/)
+
 [![CodeFactor](https://www.codefactor.io/repository/github/borodziejciesla/gm-phd/badge)](https://www.codefactor.io/repository/github/borodziejciesla/gm-phd)
+[![codecov](https://codecov.io/gh/borodziejciesla/gm-phd/branch/main/graph/badge.svg?token=OYQ0DULV68)](https://codecov.io/gh/borodziejciesla/gm-phd)
 
 </div>
 
@@ -161,6 +163,23 @@ Run the tests:
 
 ```bash
 ctest --test-dir build --output-on-failure
+```
+
+The Codecov workflow builds the tests with coverage instrumentation, runs them,
+and uploads a Cobertura report. To generate the same report locally:
+
+```bash
+cmake -S . -B build-coverage \
+  -DBUILD_TESTS=ON \
+  -DBUILD_EXAMPLE=OFF \
+  -DENABLE_COVERAGE=ON \
+  -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-coverage -j
+ctest --test-dir build-coverage --output-on-failure
+gcovr --root . --object-directory build-coverage \
+  --filter 'include/' --filter 'src/' \
+  --exclude 'build-coverage/_deps/' \
+  --xml-pretty --output build-coverage/coverage.xml --print-summary
 ```
 
 Run the visualization example:
