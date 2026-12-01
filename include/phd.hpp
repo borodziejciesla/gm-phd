@@ -80,19 +80,25 @@ class Phd : public CalibratedObject {
     output_hypotheses_.clear();
   }
 
+  /**
+   * @brief Express the current estimates in the moved sensor's coordinate frame.
+   *
+   * The pose delta is the new sensor pose relative to the old sensor frame, in [dx, dy, yaw]
+   * order. Its covariance uses the same frame and ordering.
+   */
   void MoveSensor(const SensorPoseVector& sensor_pose_delta,
                   const SensorPoseMatrix& sensor_pose_delta_covariance) {
-    auto move = [sensor_pose_delta, sensor_pose_delta_covariance](PhdHypothesis& hypothesis) {
-      const auto dx = hypothesis.state(0) - sensor_pose_delta(0);
-      const auto dy = hypothesis.state(1) - sensor_pose_delta(1);
-      const auto cos_dyaw = std::cos(sensor_pose_delta(2));
-      const auto sin_dyaw = std::sin(sensor_pose_delta(2));
-      hypothesis.state(0) = cos_dyaw * dx - sin_dyaw * dy;
-      hypothesis.state(1) = sin_dyaw * dx + cos_dyaw * dy;
+    const auto move = [&sensor_pose_delta, &sensor_pose_delta_covariance](auto& item) {
+      TransformToSensorFrame(item.state, item.covariance, sensor_pose_delta,
+                             sensor_pose_delta_covariance);
     };
 
     std::for_each(std::execution::par, working_hypotheses_.begin(), working_hypotheses_.end(),
                   move);
+    for (auto& object : objects_) {
+      TransformToSensorFrame(object.value, object.covariance, sensor_pose_delta,
+                             sensor_pose_delta_covariance);
+    }
   }
 
   /**
@@ -337,6 +343,53 @@ class Phd : public CalibratedObject {
   double merging_threshold_ =
       3.0;  ///< [-] Threshold for merging hypotheses based on their Mahalanobis distance
   double extraction_threshold_ = 0.5;  ///< [-] Minimum hypothesis weight for object extraction
+
+ private:
+  static void TransformToSensorFrame(StateVector& state, StateMatrix& covariance,
+                                     const SensorPoseVector& sensor_pose_delta,
+                                     const SensorPoseMatrix& sensor_pose_delta_covariance) {
+    static_assert(MotionModel::state_size == 4u,
+                  "MoveSensor requires a [x, vx, y, vy] state vector.");
+
+    const auto dx = sensor_pose_delta(0);
+    const auto dy = sensor_pose_delta(1);
+    const auto yaw = sensor_pose_delta(2);
+    const auto cos_yaw = std::cos(yaw);
+    const auto sin_yaw = std::sin(yaw);
+
+    const auto relative_x = state(0) - dx;
+    const auto relative_y = state(2) - dy;
+    const auto velocity_x = state(1);
+    const auto velocity_y = state(3);
+
+    state(0) = cos_yaw * relative_x + sin_yaw * relative_y;
+    state(1) = cos_yaw * velocity_x + sin_yaw * velocity_y;
+    state(2) = -sin_yaw * relative_x + cos_yaw * relative_y;
+    state(3) = -sin_yaw * velocity_x + cos_yaw * velocity_y;
+
+    StateMatrix state_jacobian = StateMatrix::Zero();
+    state_jacobian(0, 0) = cos_yaw;
+    state_jacobian(0, 2) = sin_yaw;
+    state_jacobian(1, 1) = cos_yaw;
+    state_jacobian(1, 3) = sin_yaw;
+    state_jacobian(2, 0) = -sin_yaw;
+    state_jacobian(2, 2) = cos_yaw;
+    state_jacobian(3, 1) = -sin_yaw;
+    state_jacobian(3, 3) = cos_yaw;
+
+    Eigen::Matrix<double, 4, 3> pose_jacobian = Eigen::Matrix<double, 4, 3>::Zero();
+    pose_jacobian(0, 0) = -cos_yaw;
+    pose_jacobian(0, 1) = -sin_yaw;
+    pose_jacobian(0, 2) = state(2);
+    pose_jacobian(1, 2) = state(3);
+    pose_jacobian(2, 0) = sin_yaw;
+    pose_jacobian(2, 1) = -cos_yaw;
+    pose_jacobian(2, 2) = -state(0);
+    pose_jacobian(3, 2) = -state(1);
+
+    covariance = state_jacobian * covariance * state_jacobian.transpose() +
+                 pose_jacobian * sensor_pose_delta_covariance * pose_jacobian.transpose();
+  }
 };  // class Phd
 }  // namespace mot
 #endif  // PHD_INCLUDE_GM_PHD_HPP_

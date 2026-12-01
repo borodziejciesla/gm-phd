@@ -20,6 +20,7 @@ add_executable(${TEST_PROJECT_NAME}
     calibrated_object_test.cpp
     distance_partitioner_test.cpp
     gm_phd_test.cpp
+    phd_sensor_movement_test.cpp
 
     $<TARGET_OBJECTS:gm-phd>
 )

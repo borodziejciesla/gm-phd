@@ -92,6 +92,39 @@ Each plot includes a legend:
 
   ![Per-scan OSPA distance](fig/ospa.png)
 
+### Moving sensor
+
+The moving-sensor example runs a deterministic scene with three targets and a
+host following a curved path. At each scan it converts the host pose change
+into the previous sensor frame, calls `MoveSensor()`, and supplies detections
+in the current sensor frame. The plots convert the host path, detections,
+ground truth, and estimated object trajectories to the global frame.
+
+Run it with:
+
+```bash
+./build/example/gm-phd_example_moving_sensor
+```
+
+It writes six plots to `fig/moving_sensor/`: global XY trajectories and
+detections, X and Y coordinates over time, extracted object count, PHD weight
+sum, and OSPA distance.
+
+![Moving sensor: global trajectories and detections](fig/moving_sensor/positions_xy.png)
+
+The XY plot shows estimated and ground-truth object trajectories, target and
+clutter detections, and the host/sensor path, all in global coordinates.
+
+![Global X coordinate over time](fig/moving_sensor/x_vs_time.png)
+
+![Global Y coordinate over time](fig/moving_sensor/y_vs_time.png)
+
+![Extracted object count and ground truth](fig/moving_sensor/object_count.png)
+
+![PHD weight sum and ground-truth object count](fig/moving_sensor/phd_weight_sum.png)
+
+![OSPA distance](fig/moving_sensor/ospa.png)
+
 ## Requirements
 
 ### Core library
@@ -195,10 +228,12 @@ src/
   cv_motion_model.cpp     CV model implementation
 example/
   example.cpp             dynamic multi-object simulation and visualization
+  moving_sensor_example.cpp moving-host simulation and global-frame plots
 tests/
   *_test.cpp              unit tests
 fig/
   *.png                   example plots
+  moving_sensor/          moving-sensor example plots
 ```
 
 ## Algorithm
