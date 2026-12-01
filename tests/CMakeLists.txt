@@ -18,6 +18,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(${TEST_PROJECT_NAME}
     birth_model_base_test.cpp
     calibrated_object_test.cpp
+    distance_partitioner_test.cpp
     gm_phd_test.cpp
 
     $<TARGET_OBJECTS:gm-phd>

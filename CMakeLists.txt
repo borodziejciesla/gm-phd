@@ -31,6 +31,7 @@ endif()
 target_include_directories(${PROJECT_NAME}
   PUBLIC
     include
+    include/partitioning
     utils
     ${EIGEN_INCLUDE_DIR}
 )
@@ -53,5 +54,5 @@ endif() # BUILD_EXAMPLE
 if(BUILD_TESTS)    
     add_subdirectory(tests)    
     enable_testing()
-    add_test(${TEST_PROJECT_NAME} ${TEST_PROJECT_NAME})    
+    add_test(NAME ${TEST_PROJECT_NAME} COMMAND $<TARGET_FILE:${TEST_PROJECT_NAME}>)
 endif() #   BUILD_TESTS
