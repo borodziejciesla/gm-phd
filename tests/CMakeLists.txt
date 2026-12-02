@@ -19,6 +19,7 @@ add_executable(${TEST_PROJECT_NAME}
     birth_model_base_test.cpp
     calibrated_object_test.cpp
     distance_partitioner_test.cpp
+    filter_factory_test.cpp
     gm_phd_test.cpp
     phd_sensor_movement_test.cpp
 

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "cv_gm_phd.hpp"
+#include "filter_factory.hpp"
 #include "matplotlibcpp.hpp"
 #include "ospa.hpp"
 
@@ -169,11 +170,14 @@ Filter::Object ObjectToGlobal(const Filter::Object& object, const SensorPose& po
 }
 
 ExperimentResult RunExperiment(const Simulation& simulation) {
-  Filter filter;
+  auto filter = mot::FilterFactory<gm_phd_example::CvMotionModel,
+                                   gm_phd_example::CvBirthModel>::CreateFilter(
+      mot::FilterType::GM_PHD);
   constexpr double clutter_intensity = 6.0 / (4.0 * clutter_limit * clutter_limit);
-  const auto calibration = filter.SetCalibrations("pd", 1.0, "ps", 0.95, "kappa", clutter_intensity,
-                                                  "truncation_threshold", 0.01, "merging_threshold",
-                                                  4.0, "extraction_threshold", 0.5);
+  const auto calibration =
+      filter->SetCalibrations("pd", 1.0, "ps", 0.95, "kappa", clutter_intensity,
+                              "truncation_threshold", 0.01, "merging_threshold", 4.0,
+                              "extraction_threshold", 0.5);
   if (!calibration) {
     throw std::runtime_error("Failed to set filter calibrations: " + calibration.error());
   }
@@ -200,16 +204,16 @@ ExperimentResult RunExperiment(const Simulation& simulation) {
       mot::SensorPoseVector sensor_pose_delta;
       sensor_pose_delta << cos_yaw * global_dx + sin_yaw * global_dy,
           -sin_yaw * global_dx + cos_yaw * global_dy, yaw_delta;
-      filter.MoveSensor(sensor_pose_delta, no_pose_uncertainty);
+      filter->MoveSensor(sensor_pose_delta, no_pose_uncertainty);
     }
 
-    filter.Run(static_cast<double>(scan + 1u) * dt, simulation.measurements[scan]);
+    filter->Run(static_cast<double>(scan + 1u) * dt, simulation.measurements[scan]);
 
     std::vector<Filter::Object> global_objects;
-    global_objects.reserve(filter.GetObjects().size());
+    global_objects.reserve(filter->GetObjects().size());
     std::vector<mot::OspaPosition> estimated_positions;
-    estimated_positions.reserve(filter.GetObjects().size());
-    for (const auto& object : filter.GetObjects()) {
+    estimated_positions.reserve(filter->GetObjects().size());
+    for (const auto& object : filter->GetObjects()) {
       global_objects.push_back(ObjectToGlobal(object, current_pose));
       estimated_positions.push_back(
           {global_objects.back().value(0u), global_objects.back().value(2u)});
@@ -222,9 +226,9 @@ ExperimentResult RunExperiment(const Simulation& simulation) {
     }
 
     result.objects_by_scan.push_back(std::move(global_objects));
-    result.object_count.push_back(static_cast<int>(filter.GetObjects().size()));
+    result.object_count.push_back(static_cast<int>(filter->GetObjects().size()));
     result.truth_object_count.push_back(static_cast<int>(truth_positions.size()));
-    result.weights_sum.push_back(filter.GetWeightsSum());
+    result.weights_sum.push_back(filter->GetWeightsSum());
     result.ospa_scores.push_back(
         mot::OspaDistance(estimated_positions, truth_positions, ospa_cutoff, ospa_order));
   }

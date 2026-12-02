@@ -168,10 +168,9 @@ and oneTBB accelerate the independent prediction and update operations.
 The filter uses named calibration parameters:
 
 ```cpp
-using Filter = mot::GmPhd<mot::CvMotionModel, mot::BirthModelDummy>;
-
-Filter filter;
-filter.SetCalibrations(
+auto filter = mot::FilterFactory<mot::CvMotionModel, mot::BirthModelDummy>::CreateFilter(
+    mot::FilterType::GM_PHD);
+filter->SetCalibrations(
     "pd", 0.9,
     "ps", 0.95,
     "kappa", 0.01,
@@ -200,8 +199,8 @@ Each scan is processed by `Run`:
 using Measurement = mot::ValueWithCovariance<2>;
 
 std::vector<Measurement> measurements;
-filter.Run(timestamp, measurements);
-const auto& objects = filter.GetObjects();
+filter->Run(timestamp, measurements);
+const auto& objects = filter->GetObjects();
 ```
 
 - `timestamp` is the current scan time and determines the prediction interval;
@@ -461,20 +460,19 @@ The filter is configured with a motion model and a birth model:
 ```cpp
 #include "birth_model_dummy.hpp"
 #include "cv_motion_model.hpp"
-#include "gm_phd.hpp"
+#include "filter_factory.hpp"
 
-using Filter = mot::GmPhd<mot::CvMotionModel, mot::BirthModelDummy>;
-
-Filter filter;
-filter.SetCalibrations(
+auto filter = mot::FilterFactory<mot::CvMotionModel, mot::BirthModelDummy>::CreateFilter(
+    mot::FilterType::GM_PHD);
+filter->SetCalibrations(
     "pd", 0.9,                    // probability of detection
     "ps", 0.95,                   // probability of survival
     "kappa", 0.01,                // clutter intensity
     "truncation_threshold", 0.01,
     "merging_threshold", 4.0);
 
-filter.Run(timestamp, measurements);
-const auto& objects = filter.GetObjects();
+filter->Run(timestamp, measurements);
+const auto& objects = filter->GetObjects();
 ```
 
 The CV model uses a four-dimensional state:

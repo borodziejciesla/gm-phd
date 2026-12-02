@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "cv_gm_phd.hpp"
+#include "filter_factory.hpp"
 #include "matplotlibcpp.hpp"
 #include "ospa.hpp"
 
@@ -252,8 +253,10 @@ void SaveAndShow(const std::filesystem::path& output_path) {
 
 ExperimentResult RunExperiment(const Simulation& simulation, const FilterParameters& parameters,
                                const bool print_scan_metrics = false) {
-  Filter filter;
-  const auto calibration = filter.SetCalibrations(
+  auto filter = mot::FilterFactory<gm_phd_example::CvMotionModel,
+                                   gm_phd_example::CvBirthModel>::CreateFilter(
+      mot::FilterType::GM_PHD);
+  const auto calibration = filter->SetCalibrations(
       "pd", parameters.pd, "ps", parameters.ps, "kappa", parameters.kappa, "truncation_threshold",
       parameters.truncation_threshold, "merging_threshold", parameters.merging_threshold,
       "extraction_threshold", parameters.extraction_threshold);
@@ -268,12 +271,12 @@ ExperimentResult RunExperiment(const Simulation& simulation, const FilterParamet
   result.weights_sum.reserve(measurements_number);
   result.ospa_scores.reserve(measurements_number);
   for (auto index = 0u; index < measurements_number; index++) {
-    filter.Run(static_cast<double>(index + 1u) * dt, simulation.measurements.at(index));
-    const auto& objects = filter.GetObjects();
+    filter->Run(static_cast<double>(index + 1u) * dt, simulation.measurements.at(index));
+    const auto& objects = filter->GetObjects();
     result.objects_by_scan.push_back(objects);
     result.object_count.push_back(static_cast<int>(objects.size()));
     result.truth_object_count.push_back(static_cast<int>(simulation.truth.at(index).size()));
-    result.weights_sum.push_back(filter.GetWeightsSum());
+    result.weights_sum.push_back(filter->GetWeightsSum());
     std::vector<mot::OspaPosition> estimated_positions;
     estimated_positions.reserve(objects.size());
     for (const auto& object : objects) {
@@ -289,7 +292,7 @@ ExperimentResult RunExperiment(const Simulation& simulation, const FilterParamet
     if (print_scan_metrics) {
       std::cout << "Scan index: " << index << ", Objects number: " << objects.size()
                 << ", Truth objects: " << simulation.truth.at(index).size()
-                << ", Weights Sum: " << filter.GetWeightsSum()
+                << ", Weights Sum: " << filter->GetWeightsSum()
                 << ", OSPA: " << result.ospa_scores.back() << " m\n";
     }
   }

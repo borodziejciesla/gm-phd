@@ -32,6 +32,8 @@ endif()
 target_include_directories(${PROJECT_NAME}
   PUBLIC
     include
+    include/birth
+    include/filters
     include/partitioning
     utils
     ${EIGEN_INCLUDE_DIR}
