@@ -13,7 +13,6 @@
 #include <vector>
 
 #include "calibrated_object.hpp"
-#include "helpers.hpp"
 #include "hypothesis.hpp"
 #include "phd.hpp"
 

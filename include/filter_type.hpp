@@ -2,7 +2,7 @@
 #define GM_INCLUDE_FILTER_TYPE_HPP_
 
 namespace mot {
-enum class FilterType { GM_PHD, GGIW_GMPHD };
+enum class FilterType { GM_PHD, GGIW_PHD };
 }  // namespace mot
 
 #endif  // GM_INCLUDE_FILTER_TYPE_HPP_

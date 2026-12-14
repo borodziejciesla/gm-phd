@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "filter_type.hpp"
+#include "filters/ggiw_phd.hpp"
 #include "filters/gm_phd.hpp"
 #include "filters/phd.hpp"
 
@@ -17,8 +18,8 @@ class FilterFactory {
     switch (filter_type) {
       case FilterType::GM_PHD:
         return std::make_unique<GmPhd<MotionModel, BirthModelType>>();
-      case FilterType::GGIW_GMPHD:
-        throw std::runtime_error("GGIW-GMPHD filter is not implemented");
+      case FilterType::GGIW_PHD:
+        return std::make_unique<GgiwPhd<MotionModel, BirthModelType>>();
       default:
         throw std::invalid_argument("Invalid filter type");
     }

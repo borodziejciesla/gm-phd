@@ -8,6 +8,8 @@
 #include <Eigen/Cholesky>
 #include <Eigen/Dense>
 
+#include "value_with_covariance.hpp"
+
 namespace mot {
 template <size_t size>
 using Vector = Eigen::Vector<double, size>;
@@ -20,12 +22,6 @@ using ObservationMatrix = Eigen::Matrix<double, measurement_size, state_size>;
 
 template <size_t state_size, size_t measurement_size>
 using KalmanGainMatrix = Eigen::Matrix<double, state_size, measurement_size>;
-
-template <size_t size>
-struct ValueWithCovariance {
-  Vector<size> value = Vector<size>::Zero();
-  Matrix<size> covariance = Matrix<size>::Zero();
-};
 
 using SensorPoseVector = Vector<3u>;
 using SensorPoseMatrix = Matrix<3u>;
