@@ -60,6 +60,17 @@ TEST(DistancePartitionerTests, RecalculatesPartitionsForEachInput) {
   EXPECT_EQ(partitioner.Partition(distant_measurements), (std::vector<uint32_t>{1u, 2u}));
 }
 
+TEST(DistancePartitionerTests, ResizesDistanceMatrixWhenMeasurementCountGrows) {
+  TestPartitioner partitioner;
+  ASSERT_TRUE(partitioner.SetCalibrations("max_distance", 1.0).has_value());
+
+  EXPECT_EQ(partitioner.Partition({MakeMeasurement(0.0, 0.0), MakeMeasurement(5.0, 0.0)}),
+            (std::vector<uint32_t>{1u, 2u}));
+  EXPECT_EQ(partitioner.Partition({MakeMeasurement(0.0, 0.0), MakeMeasurement(5.0, 0.0),
+                                   MakeMeasurement(10.0, 0.0), MakeMeasurement(15.0, 0.0)}),
+            (std::vector<uint32_t>{1u, 2u, 3u, 4u}));
+}
+
 TEST(DistancePartitionerTests, HandlesEmptyAndSingleMeasurementInputs) {
   TestPartitioner partitioner;
   ASSERT_TRUE(partitioner.SetCalibrations("max_distance", 1.0).has_value());

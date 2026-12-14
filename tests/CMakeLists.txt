@@ -21,6 +21,7 @@ add_executable(${TEST_PROJECT_NAME}
     distance_partitioner_test.cpp
     filter_factory_test.cpp
     gm_phd_test.cpp
+    ggiw_phd_test.cpp
     phd_sensor_movement_test.cpp
 
     $<TARGET_OBJECTS:gm-phd>

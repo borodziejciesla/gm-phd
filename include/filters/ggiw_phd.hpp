@@ -8,6 +8,7 @@
 #include <mutex>
 #include <numbers>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <ranges>
 #include <tuple>
@@ -68,6 +69,7 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     this->calibrations_["merging_threshold"] = std::ref(this->merging_threshold_);
     this->calibrations_["extraction_threshold"] = std::ref(this->extraction_threshold_);
     this->calibrations_["max_distance"] = std::ref(this->max_distance_);
+    this->calibrations_["gamma"] = std::ref(this->gamma_);
 
     // Create partitioners for merging hypotheses
     this->partitioners_.emplace_back(std::make_unique<PartitionerDstance>());
@@ -90,63 +92,254 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
    * update step.
    */
   void MakeMeasurementUpdate(const std::vector<Measurement>& measurements) {
-    // First performe partitioning
-    MakePartitioning();
-
-    // Then update hypotheses based on the partitioned measurements`
+    MakePartitioning(measurements);
+    if (measurements.empty() || partition_indices_.empty()) {
+      return;
+    }
 
     std::vector<PhdHypothesis> measurement_hypotheses;
-    for (const auto& z : measurements) {
-      std::vector<PhdHypothesis> new_hypothseses;
-      new_hypothseses.reserve(this->working_hypotheses_.size());
+    for (const auto& partition : partition_indices_) {
+      if (partition.empty()) {
+        continue;
+      }
 
-      auto create_new = [this, &z, &new_hypothseses](PhdHypothesis& hypothesis) {
-        // Measure distance - if too far, skip update
-        const auto distance_x =
-            MotionModel::StateX(hypothesis) - MotionModel::MeasurementX(z.value);
-        const auto distance_y =
-            MotionModel::StateY(hypothesis) - MotionModel::MeasurementY(z.value);
-
-        if (std::pow(distance_x, 2) + std::pow(distance_y, 2) > 25.0) {
-          return;
+      const uint32_t partition_count =
+          *std::max_element(partition.begin(), partition.end());
+      for (uint32_t cell = 1u; cell <= partition_count; ++cell) {
+        std::vector<size_t> cell_indices;
+        cell_indices.reserve(measurements.size());
+        for (size_t i = 0u; i < partition.size(); ++i) {
+          if (partition[i] == cell) {
+            cell_indices.push_back(i);
+          }
+        }
+        if (cell_indices.empty()) {
+          continue;
         }
 
-        PhdHypothesis updated_hypothesis;
-        updated_hypothesis.weight =
-            this->pd_ * hypothesis.predicted_weight *
-            NormPdf<MotionModel::measurement_size>(z.value, hypothesis.predicted_measurement,
-                                                   hypothesis.innovation_matrix);
-        updated_hypothesis.state =
-            hypothesis.predicted_state +
-            hypothesis.kalman_gain * (z.value - hypothesis.predicted_measurement);
-        updated_hypothesis.covariance = hypothesis.predicted_covariance_aposteriori;
+        std::vector<PhdHypothesis> cell_hypotheses;
+        cell_hypotheses.reserve(this->working_hypotheses_.size());
+        double detection_sum = 0.0;
 
-        new_hypothseses.push_back(updated_hypothesis);
-      };
+        for (auto& hypothesis : this->working_hypotheses_) {
+          const auto stacked =
+              MakeStackedMeasurement(measurements, cell_indices, hypothesis);
+          if (!stacked.has_value()) {
+            continue;
+          }
 
-      std::for_each(this->working_hypotheses_.begin(), this->working_hypotheses_.end(), create_new);
+          const auto& [stacked_measurement, stacked_mean, stacked_innovation,
+                       stacked_measurement_noise] = *stacked;
+          const double likelihood =
+              NormPdfDynamic(stacked_measurement, stacked_mean, stacked_innovation);
+          if (!(likelihood > 0.0) || !std::isfinite(likelihood)) {
+            continue;
+          }
 
-      const auto weights_sum =
-          std::transform_reduce(new_hypothseses.begin(), new_hypothseses.end(), 0.0, std::plus<>(),
-                                [](const PhdHypothesis& hypothesis) { return hypothesis.weight; });
-      for (auto& it : new_hypothseses) {
-        it.weight /= weights_sum + this->kappa_;
+          if (!(gamma_ > 0.0) || !std::isfinite(gamma_)) {
+            continue;
+          }
+          const double log_gamma_factor =
+              static_cast<double>(cell_indices.size()) * std::log(gamma_) - gamma_;
+          if (!std::isfinite(log_gamma_factor)) {
+            continue;
+          }
+          const double gamma_factor = std::exp(log_gamma_factor);
+          if (!(gamma_factor > 0.0) || !std::isfinite(gamma_factor)) {
+            continue;
+          }
+
+          if (!(this->kappa_ > 0.0) || !std::isfinite(this->kappa_)) {
+            continue;
+          }
+          const double log_clutter_factor =
+              static_cast<double>(cell_indices.size()) * std::log(this->kappa_);
+          if (!std::isfinite(log_clutter_factor)) {
+            continue;
+          }
+          const double clutter_factor = std::exp(log_clutter_factor);
+          if (!(clutter_factor > 0.0) || !std::isfinite(clutter_factor)) {
+            continue;
+          }
+
+          Eigen::MatrixXd observation =
+              Eigen::MatrixXd::Zero(
+                  static_cast<Eigen::Index>(
+                      MotionModel::measurement_size * cell_indices.size()),
+                  MotionModel::state_size);
+          for (size_t i = 0u; i < cell_indices.size(); ++i) {
+            const auto& H = MotionModel::GetObservationMatrix();
+            observation.block(
+                static_cast<Eigen::Index>(i * MotionModel::measurement_size),
+                0, MotionModel::measurement_size, MotionModel::state_size) = H;
+          }
+
+          Eigen::LDLT<Eigen::MatrixXd> innovation_ldlt(stacked_innovation);
+          if (innovation_ldlt.info() != Eigen::Success ||
+              !innovation_ldlt.isPositive() ||
+              !stacked_innovation.allFinite()) {
+            continue;
+          }
+          Eigen::MatrixXd innovation_inverse =
+              innovation_ldlt.solve(
+                  Eigen::MatrixXd::Identity(stacked_innovation.rows(),
+                                            stacked_innovation.cols()));
+          if (!innovation_inverse.allFinite()) {
+            continue;
+          }
+
+          const Eigen::MatrixXd gain =
+              hypothesis.predicted_covariance * observation.transpose() *
+              innovation_inverse;
+          if (!gain.allFinite()) {
+            continue;
+          }
+
+          const double phi = likelihood / clutter_factor;
+          if (!std::isfinite(phi)) {
+            continue;
+          }
+          const double detection_term =
+              gamma_factor * this->pd_ * phi * hypothesis.predicted_weight;
+          if (!(detection_term > 0.0) || !std::isfinite(detection_term)) {
+            continue;
+          }
+
+          PhdHypothesis updated_hypothesis = hypothesis;
+          updated_hypothesis.weight = detection_term;
+          updated_hypothesis.state =
+              hypothesis.predicted_state +
+              gain * (stacked_measurement - stacked_mean);
+
+          const Eigen::MatrixXd residual_projection =
+              Eigen::MatrixXd::Identity(MotionModel::state_size,
+                                        MotionModel::state_size) -
+              gain * observation;
+          updated_hypothesis.covariance =
+              residual_projection * hypothesis.predicted_covariance *
+                  residual_projection.transpose() +
+              gain * stacked_measurement_noise * gain.transpose();
+          if (!updated_hypothesis.state.allFinite() ||
+              !updated_hypothesis.covariance.allFinite()) {
+            continue;
+          }
+          detection_sum += detection_term;
+          cell_hypotheses.push_back(updated_hypothesis);
+        }
+
+        const double d_w =
+            detection_sum + (cell_indices.size() == 1u ? 1.0 : 0.0);
+        if (!(d_w > 0.0) || !std::isfinite(d_w)) {
+          continue;
+        }
+
+        for (auto& updated_hypothesis : cell_hypotheses) {
+          updated_hypothesis.weight /= d_w;
+        }
+        measurement_hypotheses.insert(measurement_hypotheses.end(),
+                                      cell_hypotheses.begin(),
+                                      cell_hypotheses.end());
       }
-      measurement_hypotheses.insert(measurement_hypotheses.end(), new_hypothseses.begin(),
-                                    new_hypothseses.end());
     }
+
     this->working_hypotheses_.insert(this->working_hypotheses_.end(),
-                                     measurement_hypotheses.begin(), measurement_hypotheses.end());
+                                     measurement_hypotheses.begin(),
+                                     measurement_hypotheses.end());
   }
 
  private:
-  void MakePartitioning() {
+  void MakePartitioning(const std::vector<Measurement>& measurements) {
     partition_indices_.clear();
 
     for (const auto& partitioner : partitioners_) {
-      const auto& indices = partitioner->Partition(this->working_hypotheses_);
+      const auto& indices = partitioner->Partition(measurements);
       partition_indices_.push_back(indices);
     }
+  }
+
+  using StackedMeasurement =
+      std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::MatrixXd, Eigen::MatrixXd>;
+
+  std::optional<StackedMeasurement> MakeStackedMeasurement(
+      const std::vector<Measurement>& measurements,
+      const std::vector<size_t>& cell_indices,
+      const PhdHypothesis& hypothesis) const {
+    constexpr Eigen::Index measurement_size = MotionModel::measurement_size;
+    const Eigen::Index count = static_cast<Eigen::Index>(cell_indices.size());
+    const Eigen::Index stacked_size = count * measurement_size;
+
+    Eigen::VectorXd stacked_measurement(stacked_size);
+    Eigen::VectorXd stacked_mean(stacked_size);
+    Eigen::MatrixXd stacked_innovation =
+        Eigen::MatrixXd::Zero(stacked_size, stacked_size);
+    Eigen::MatrixXd stacked_measurement_noise =
+        Eigen::MatrixXd::Zero(stacked_size, stacked_size);
+
+    const Eigen::MatrixXd predicted_measurement_covariance =
+        MotionModel::GetObservationMatrix() * hypothesis.predicted_covariance *
+        MotionModel::GetObservationMatrix().transpose();
+
+    for (Eigen::Index i = 0; i < count; ++i) {
+      const auto& measurement = measurements[cell_indices[static_cast<size_t>(i)]];
+      const Eigen::Index offset = i * measurement_size;
+      stacked_measurement.segment(offset, measurement_size) = measurement.value;
+      const auto& predicted_state = hypothesis.predicted_state;
+      stacked_mean.segment(offset, measurement_size) =
+          MotionModel::GetObservationMatrix() * predicted_state;
+
+      Eigen::MatrixXd measurement_noise = measurement.covariance;
+      if (measurement_noise.rows() != measurement_size ||
+          measurement_noise.cols() != measurement_size ||
+          !measurement_noise.allFinite()) {
+        measurement_noise =
+            Eigen::MatrixXd::Identity(measurement_size, measurement_size) *
+            1.0e-9;
+      }
+      for (Eigen::Index j = 0; j < count; ++j) {
+        const Eigen::Index column_offset = j * measurement_size;
+        stacked_innovation.block(offset, column_offset, measurement_size,
+                                 measurement_size) =
+            predicted_measurement_covariance;
+      }
+      stacked_innovation.block(offset, offset, measurement_size,
+                               measurement_size) =
+          predicted_measurement_covariance + measurement_noise;
+      stacked_measurement_noise.block(offset, offset, measurement_size,
+                                      measurement_size) = measurement_noise;
+    }
+
+    if (!stacked_measurement.allFinite() ||
+        !stacked_mean.allFinite() ||
+        !stacked_innovation.allFinite()) {
+      return std::nullopt;
+    }
+    return StackedMeasurement{stacked_measurement, stacked_mean,
+                              stacked_innovation, stacked_measurement_noise};
+  }
+
+  static double NormPdfDynamic(const Eigen::VectorXd& value,
+                               const Eigen::VectorXd& mean,
+                               const Eigen::MatrixXd& covariance) {
+    if (value.size() != mean.size() ||
+        covariance.rows() != covariance.cols() ||
+        covariance.rows() != value.size() ||
+        !value.allFinite() || !mean.allFinite() || !covariance.allFinite()) {
+      return 0.0;
+    }
+
+    Eigen::LLT<Eigen::MatrixXd> factorization(covariance);
+    if (factorization.info() != Eigen::Success) {
+      return 0.0;
+    }
+
+    const Eigen::VectorXd difference = value - mean;
+    const Eigen::VectorXd solved = factorization.solve(difference);
+    const double log_determinant =
+        2.0 * factorization.matrixL().toDenseMatrix().diagonal().array().log().sum();
+    const double exponent =
+        -0.5 * (static_cast<double>(value.size()) * std::log(2.0 * std::numbers::pi) +
+                log_determinant + difference.dot(solved));
+    return std::exp(exponent);
   }
 
   double max_distance_ = 2.0;  ///< [m] Maximum distance for merging hypotheses based on their
@@ -157,6 +350,7 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
                                                           ///< tracking the association between
                                                           ///< hypotheses and their corresponding
                                                           ///< partitions.
+  double gamma_ = 1.0;  ///< [-] Mean number of measurements generated by an extended target
 };
 };  //  namespace mot
 

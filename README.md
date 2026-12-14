@@ -145,6 +145,32 @@ The sum of all PHD hypothesis weights estimates expected cardinality. It is
 not always equal to the number of extracted objects: weight sum is a
 cardinality estimate, while extraction is a thresholded state estimate.
 
+### GGIW-PHD for extended targets
+
+An extended target can produce several measurements in one scan. A full
+**Gamma-Gaussian-Inverse-Wishart (GGIW)** mixture models each target component
+with a Gamma distribution for its measurement rate, a Gaussian distribution
+for its kinematic state, and an inverse-Wishart distribution for its spatial
+extent. The measurement rate models how many detections a target generates;
+the extent distribution describes the size and shape inferred from those
+detections.
+
+The measurement set must be partitioned into non-empty cells, each treated as
+a possible group of measurements from one target. This lets the update handle
+clusters rather than assuming one measurement per target. In this repository,
+`GgiwPhd` uses the distance partitioner (`max_distance`) to group neighboring
+measurements, stacks each cell for a Gaussian state update, and weights the
+result using the shared `gamma` measurement-rate parameter, detection
+probability, and clutter intensity.
+
+**Implementation scope:** this is currently a GGIW-inspired, partial
+implementation, not a full random-matrix GGIW filter. The hypothesis type
+stores only a Gaussian kinematic state and covariance; it does not store or
+update per-target Gamma or inverse-Wishart parameters. Consequently, the
+filter estimates target centers and kinematics, not object dimensions or
+shape. The extended-object example supplies spatially distributed point
+measurements, but its simulated extents are not estimated by the filter.
+
 ## 3. Implementation and Interface
 
 ### Project layout
@@ -389,6 +415,36 @@ clutter detections, and the host/sensor path, all in global coordinates.
 
 ![OSPA distance](fig/moving_sensor/ospa.png)
 
+### GGIW-PHD extended-object results
+
+The deterministic GGIW-PHD example runs for 25 s (250 scans at 0.1 s), with
+six scheduled objects and two to six active at a time. Each active object
+generates eight spatially distributed detections per scan. Two pairs of
+ground-truth paths cross at different times and locations. For this run, the
+mean OSPA is `2.54027 m` with cutoff `c = 10 m` and order `p = 2`.
+
+The result uses `pd = 0.9`, `ps = 0.98`, `gamma = 8`, `kappa = 0.001`, and a
+measurement-clustering distance of `3.5 m`. The OSPA score includes both
+localization and cardinality errors, which increase around target crossings
+and changes in the active set. This is one reproducible example, not a
+general performance guarantee; the current implementation estimates
+kinematics, not target extent.
+
+![GGIW-PHD estimated centers, ground-truth paths, and measurements](fig/ggiw/positions_xy.png)
+
+The XY view shows the longer crossing paths, the spatially distributed
+measurements, and the estimated centers.
+
+![GGIW-PHD X coordinate over time](fig/ggiw/x_vs_time.png)
+
+![GGIW-PHD Y coordinate over time](fig/ggiw/y_vs_time.png)
+
+![GGIW-PHD extracted object count and ground truth](fig/ggiw/object_count.png)
+
+![GGIW-PHD weight sum and ground-truth object count](fig/ggiw/phd_weight_sum.png)
+
+![GGIW-PHD OSPA distance](fig/ggiw/ospa.png)
+
 ## Requirements
 
 ### Core library
@@ -446,6 +502,20 @@ Run the visualization example:
 The example tunes the 50-run configuration, prints scan metrics, and writes
 the six plots to `fig/`.
 
+Run the GGIW-PHD extended-object example:
+
+```bash
+./build/example/gm-phd_example_ggiw
+```
+
+It simulates six scheduled moving objects over 25 seconds. The long-lived
+tracks cover tens of metres and cross at two separate locations and times;
+other objects enter and leave during the run, so two to six are active at a
+time. Each active object produces eight spatially distributed measurements
+per scan. It prints extracted object estimates and saves six plots to
+`fig/ggiw/` (XY positions, X/Y over time, object count, PHD weight sum, and
+OSPA). The example uses a fixed random seed so runs are repeatable.
+
 To build only the library and tests:
 
 ```bash
@@ -502,10 +572,12 @@ src/
 example/
   example.cpp             dynamic multi-object simulation and visualization
   moving_sensor_example.cpp moving-host simulation and global-frame plots
+  ggiw_extended_objects_example.cpp multi-detection extended-object simulation
 tests/
   *_test.cpp              unit tests
 fig/
   *.png                   example plots
+  ggiw/                   extended-object GGIW-PHD plots
   moving_sensor/          moving-sensor example plots
 ```
 

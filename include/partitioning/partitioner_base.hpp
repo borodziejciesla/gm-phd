@@ -76,7 +76,7 @@ class PartitionerBase : public CalibratedObject {
 
   void CalculateDistanceMatrix(const std::vector<Measurement>& measurements) {
     const auto num_measurements = measurements.size();
-    distance_matrix_.resize(num_measurements, std::vector<double>(num_measurements, 0.0));
+    distance_matrix_.assign(num_measurements, std::vector<double>(num_measurements, 0.0));
 
     for (size_t i = 0; i < num_measurements; ++i) {
       for (size_t j = i + 1; j < num_measurements; ++j) {
