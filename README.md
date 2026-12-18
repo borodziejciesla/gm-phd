@@ -419,9 +419,11 @@ clutter detections, and the host/sensor path, all in global coordinates.
 
 The deterministic GGIW-PHD example runs for 25 s (250 scans at 0.1 s), with
 six scheduled objects and two to six active at a time. Each active object
-generates eight spatially distributed detections per scan. Two pairs of
-ground-truth paths cross at different times and locations. For this run, the
-mean OSPA is `2.54027 m` with cutoff `c = 10 m` and order `p = 2`.
+is a rectangle whose long axis follows its velocity vector and generates eight
+detections sampled uniformly along its perimeter per scan, with `0.2 m`
+Gaussian sensor noise. The trajectories are spaced so active object shapes
+remain separate. For this run, the mean OSPA is `1.32356 m` with cutoff
+`c = 10 m` and order `p = 2`.
 
 The result uses `pd = 0.9`, `ps = 0.98`, `gamma = 8`, `kappa = 0.001`, and a
 measurement-clustering distance of `3.5 m`. The OSPA score includes both
@@ -432,8 +434,12 @@ kinematics, not target extent.
 
 ![GGIW-PHD estimated centers, ground-truth paths, and measurements](fig/ggiw/positions_xy.png)
 
-The XY view shows the longer crossing paths, the spatially distributed
-measurements, and the estimated centers.
+The XY view shows the crossing paths, measurements, estimated centers, and
+ground-truth rectangle outlines sampled every 20 scans. The generated
+animation shows the rectangles, per-scan detections, and estimated centers
+(one frame every two scans):
+
+![GGIW-PHD extended objects, detections, and estimated centers](fig/ggiw/extended_objects.gif)
 
 ![GGIW-PHD X coordinate over time](fig/ggiw/x_vs_time.png)
 
@@ -459,6 +465,7 @@ The optional visualization example additionally requires:
 - Python 3;
 - NumPy;
 - Matplotlib;
+- Pillow (to write the GGIW animation);
 - Python development headers and libraries.
 
 ## Build and Run
@@ -511,10 +518,12 @@ Run the GGIW-PHD extended-object example:
 It simulates six scheduled moving objects over 25 seconds. The long-lived
 tracks cover tens of metres and cross at two separate locations and times;
 other objects enter and leave during the run, so two to six are active at a
-time. Each active object produces eight spatially distributed measurements
-per scan. It prints extracted object estimates and saves six plots to
-`fig/ggiw/` (XY positions, X/Y over time, object count, PHD weight sum, and
-OSPA). The example uses a fixed random seed so runs are repeatable.
+time. Each active rectangle is aligned to its object's velocity and produces
+eight perimeter-sampled measurements per scan, with `0.2 m` Gaussian sensor
+noise. Active rectangles are kept spatially separate. It prints extracted
+object estimates and saves six plots plus an animated GIF to `fig/ggiw/`. The
+GIF shows the rectangles, detections, and estimated centers, with one frame
+every two scans. The example uses a fixed random seed so runs are repeatable.
 
 To build only the library and tests:
 
