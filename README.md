@@ -417,24 +417,26 @@ clutter detections, and the host/sensor path, all in global coordinates.
 
 ### GGIW-PHD extended-object results
 
-The deterministic GGIW-PHD example runs for 25 s (250 scans at 0.1 s), with
-six scheduled objects and two to six active at a time. Each active object
+The GGIW-PHD example simulates 25 s (250 scans at 0.1 s), with six scheduled
+objects and two to six active at a time. It uses a fixed random seed to tune
+the filter on the first 100 scans, then plots the full run. Each active object
 is a rectangle whose long axis follows its velocity vector and generates eight
 detections sampled uniformly along its perimeter per scan, with `0.2 m`
 Gaussian sensor noise. The trajectories are spaced so active object shapes
-remain separate. For this run, the mean OSPA is `1.32356 m` with cutoff
-`c = 10 m` and order `p = 2`.
+remain separate. A coordinate search selects `ps`, `kappa`, `gamma`,
+`max_distance`, and the pruning, merging, and extraction thresholds by
+minimizing mean OSPA (`c = 10 m`, `p = 2`) on that tuning window. The scene
+also adds Poisson-distributed clutter with mean 8 detections per scan uniformly
+distributed in a 40 m x 40 m area.
 
-The result uses `pd = 0.9`, `ps = 0.98`, `gamma = 8`, `kappa = 0.001`, and a
-measurement-clustering distance of `3.5 m`. The OSPA score includes both
-localization and cardinality errors, which increase around target crossings
-and changes in the active set. This is one reproducible example, not a
-general performance guarantee; the current implementation estimates
-kinematics, not target extent.
+The OSPA score includes both localization and cardinality errors. The selected
+parameters and scores are printed when the example runs. This is a reproducible
+synthetic example, not a general performance guarantee; the current
+implementation estimates kinematics, not target extent.
 
 ![GGIW-PHD estimated centers, ground-truth paths, and measurements](fig/ggiw/positions_xy.png)
 
-The XY view shows the crossing paths, measurements, estimated centers, and
+The XY view shows the trajectories, measurements, estimated centers, and
 ground-truth rectangle outlines sampled every 20 scans. The generated
 animation shows the rectangles, per-scan detections, and estimated centers
 (one frame every two scans):

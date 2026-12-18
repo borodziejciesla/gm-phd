@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <initializer_list>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -26,15 +27,18 @@ using MotionModel = mot::CvMotionModel;
 using Measurement = mot::ValueWithCovariance<MotionModel::measurement_size>;
 
 constexpr size_t scan_count = 250u;
+constexpr size_t tuning_scan_count = 100u;
 constexpr double dt = 0.1;
 constexpr double simulation_duration = static_cast<double>(scan_count) * dt;
 constexpr double ospa_cutoff = 10.0;
 constexpr double ospa_order = 2.0;
+constexpr double clutter_area_min = -20.0;
+constexpr double clutter_area_max = 30.0;
+constexpr double expected_clutter_count = 8.0;
 
 class MeasurementBirthModel : public mot::BirthModelBase<MotionModel> {
  protected:
-  ModelHypothesis PredictBirthHypothesisFromMeasurement(
-      const Measurement& measurement) override {
+  ModelHypothesis PredictBirthHypothesisFromMeasurement(const Measurement& measurement) override {
     ModelHypothesis hypothesis;
     hypothesis.weight = 0.02;
     hypothesis.state(0) = measurement.value(0);
@@ -48,6 +52,18 @@ class MeasurementBirthModel : public mot::BirthModelBase<MotionModel> {
 };
 
 using Filter = mot::GgiwPhd<MotionModel, MeasurementBirthModel>;
+
+struct FilterParameters {
+  double pd = 0.9;
+  double ps = 0.98;
+  double kappa = expected_clutter_count /
+                 ((clutter_area_max - clutter_area_min) * (clutter_area_max - clutter_area_min));
+  double gamma = 8.0;
+  double max_distance = 3.5;
+  double truncation_threshold = 1.0e-4;
+  double merging_threshold = 8.0;
+  double extraction_threshold = 0.5;
+};
 
 struct ExtendedObject {
   size_t first_scan;
@@ -81,9 +97,8 @@ std::array<std::array<double, 2>, 5> GetRectangleCorners(const Rectangle& rectan
   std::array<std::array<double, 2>, 5> corners;
   for (size_t corner = 0u; corner < corners.size(); ++corner) {
     const auto& local = local_corners[corner];
-    corners[corner] = {
-        rectangle.center_x + local[0] * cosine - local[1] * sine,
-        rectangle.center_y + local[0] * sine + local[1] * cosine};
+    corners[corner] = {rectangle.center_x + local[0] * cosine - local[1] * sine,
+                       rectangle.center_y + local[0] * sine + local[1] * cosine};
   }
   return corners;
 }
@@ -96,15 +111,15 @@ bool RectanglesOverlap(const Rectangle& first, const Rectangle& second) {
     const double center_delta_y = second.center_y - first.center_y;
     const auto separates = [&](const double axis_x, const double axis_y) {
       const double first_radius =
-          first.half_width * std::abs(std::cos(first.angle) * axis_x +
-                                      std::sin(first.angle) * axis_y) +
-          first.half_height * std::abs(-std::sin(first.angle) * axis_x +
-                                       std::cos(first.angle) * axis_y);
+          first.half_width *
+              std::abs(std::cos(first.angle) * axis_x + std::sin(first.angle) * axis_y) +
+          first.half_height *
+              std::abs(-std::sin(first.angle) * axis_x + std::cos(first.angle) * axis_y);
       const double second_radius =
-          second.half_width * std::abs(std::cos(second.angle) * axis_x +
-                                       std::sin(second.angle) * axis_y) +
-          second.half_height * std::abs(-std::sin(second.angle) * axis_x +
-                                        std::cos(second.angle) * axis_y);
+          second.half_width *
+              std::abs(std::cos(second.angle) * axis_x + std::sin(second.angle) * axis_y) +
+          second.half_height *
+              std::abs(-std::sin(second.angle) * axis_x + std::cos(second.angle) * axis_y);
       return std::abs(center_delta_x * axis_x + center_delta_y * axis_y) >=
              first_radius + second_radius;
     };
@@ -115,19 +130,26 @@ bool RectanglesOverlap(const Rectangle& first, const Rectangle& second) {
 
 struct ScanData {
   std::vector<Measurement> measurements;
+  std::vector<Measurement> clutter;
   std::vector<Measurement> truth;
   std::vector<Rectangle> rectangles;
+};
+
+struct Simulation {
+  std::vector<ScanData> scans;
 };
 
 struct ExperimentResult {
   std::vector<std::vector<Filter::Object>> estimates;
   std::vector<std::vector<Measurement>> truth;
   std::vector<std::vector<Measurement>> measurements;
+  std::vector<std::vector<Measurement>> clutter;
   std::vector<std::vector<Rectangle>> rectangles;
   std::vector<double> object_counts;
   std::vector<double> truth_object_counts;
   std::vector<double> weights_sum;
   std::vector<double> ospa_scores;
+  double mean_ospa = 0.0;
 };
 
 const std::vector<ExtendedObject>& GetExtendedObjects() {
@@ -147,8 +169,11 @@ ScanData GenerateMeasurements(const size_t scan, std::mt19937& random_engine) {
   constexpr double sensor_noise_stddev = 0.2;
   std::normal_distribution<double> unit_normal(0.0, 1.0);
   std::uniform_real_distribution<double> unit_uniform(0.0, 1.0);
+  std::uniform_real_distribution<double> clutter_position(clutter_area_min, clutter_area_max);
+  std::poisson_distribution<size_t> clutter_count(expected_clutter_count);
   ScanData scan_data;
   scan_data.measurements.reserve(GetExtendedObjects().size() * points_per_object);
+  scan_data.clutter.reserve(static_cast<size_t>(expected_clutter_count * 2.0));
   scan_data.truth.reserve(GetExtendedObjects().size());
   scan_data.rectangles.reserve(GetExtendedObjects().size());
 
@@ -156,8 +181,7 @@ ScanData GenerateMeasurements(const size_t scan, std::mt19937& random_engine) {
     if (scan < object.first_scan || scan > object.last_scan) {
       continue;
     }
-    const double elapsed =
-        static_cast<double>(scan - object.first_scan) * dt;
+    const double elapsed = static_cast<double>(scan - object.first_scan) * dt;
     const double center_x = object.x + object.vx * elapsed;
     const double center_y = object.y + object.vy * elapsed;
     const double angle = std::atan2(object.vy, object.vx);
@@ -203,23 +227,156 @@ ScanData GenerateMeasurements(const size_t scan, std::mt19937& random_engine) {
       }
 
       Measurement measurement;
-      measurement.value
-          << center_x + boundary_x * cosine - boundary_y * sine +
-                 sensor_noise_stddev * unit_normal(random_engine),
+      measurement.value << center_x + boundary_x * cosine - boundary_y * sine +
+                               sensor_noise_stddev * unit_normal(random_engine),
           center_y + boundary_x * sine + boundary_y * cosine +
               sensor_noise_stddev * unit_normal(random_engine);
       measurement.covariance =
-          sensor_noise_stddev * sensor_noise_stddev *
-          decltype(measurement.covariance)::Identity();
+          sensor_noise_stddev * sensor_noise_stddev * decltype(measurement.covariance)::Identity();
       scan_data.measurements.push_back(measurement);
     }
+  }
+
+  for (size_t index = 0u; index < clutter_count(random_engine); ++index) {
+    Measurement measurement;
+    measurement.value << clutter_position(random_engine), clutter_position(random_engine);
+    measurement.covariance =
+        sensor_noise_stddev * sensor_noise_stddev * decltype(measurement.covariance)::Identity();
+    scan_data.clutter.push_back(measurement);
+    scan_data.measurements.push_back(measurement);
   }
   return scan_data;
 }
 
+Simulation GenerateSimulation(const unsigned int seed) {
+  std::mt19937 random_engine(seed);
+  Simulation simulation;
+  simulation.scans.reserve(scan_count);
+  for (size_t scan = 0u; scan < scan_count; ++scan) {
+    simulation.scans.push_back(GenerateMeasurements(scan, random_engine));
+  }
+  return simulation;
+}
+
+ExperimentResult RunExperiment(const Simulation& simulation, const FilterParameters& parameters,
+                               const bool print_scan_metrics = false,
+                               const size_t scans_to_run = scan_count) {
+  if (scans_to_run == 0u || scans_to_run > simulation.scans.size()) {
+    throw std::invalid_argument("Experiment scan count is outside the simulation range");
+  }
+
+  Filter filter;
+  const auto calibration = filter.SetCalibrations(
+      "pd", parameters.pd, "ps", parameters.ps, "kappa", parameters.kappa, "gamma",
+      parameters.gamma, "max_distance", parameters.max_distance, "truncation_threshold",
+      parameters.truncation_threshold, "merging_threshold", parameters.merging_threshold,
+      "extraction_threshold", parameters.extraction_threshold);
+  if (!calibration) {
+    throw std::runtime_error("Failed to configure GGIW-PHD: " + calibration.error());
+  }
+
+  ExperimentResult result;
+  result.estimates.reserve(scans_to_run);
+  result.truth.reserve(scans_to_run);
+  result.measurements.reserve(scans_to_run);
+  result.clutter.reserve(scans_to_run);
+  result.rectangles.reserve(scans_to_run);
+  result.object_counts.reserve(scans_to_run);
+  result.truth_object_counts.reserve(scans_to_run);
+  result.weights_sum.reserve(scans_to_run);
+  result.ospa_scores.reserve(scans_to_run);
+
+  for (size_t scan = 0u; scan < scans_to_run; ++scan) {
+    const auto& scan_data = simulation.scans.at(scan);
+    filter.Run(static_cast<double>(scan + 1u) * dt, scan_data.measurements);
+
+    const auto& objects = filter.GetObjects();
+    result.estimates.push_back(objects);
+    result.truth.push_back(scan_data.truth);
+    result.measurements.push_back(scan_data.measurements);
+    result.clutter.push_back(scan_data.clutter);
+    result.rectangles.push_back(scan_data.rectangles);
+    result.object_counts.push_back(static_cast<double>(objects.size()));
+    result.truth_object_counts.push_back(static_cast<double>(scan_data.truth.size()));
+    result.weights_sum.push_back(filter.GetWeightsSum());
+
+    std::vector<mot::OspaPosition> estimated_positions;
+    estimated_positions.reserve(objects.size());
+    for (const auto& object : objects) {
+      estimated_positions.push_back({object.value(0), object.value(2)});
+    }
+    std::vector<mot::OspaPosition> true_positions;
+    true_positions.reserve(scan_data.truth.size());
+    for (const auto& object : scan_data.truth) {
+      true_positions.push_back({object.value(0), object.value(1)});
+    }
+    result.ospa_scores.push_back(
+        mot::OspaDistance(estimated_positions, true_positions, ospa_cutoff, ospa_order));
+
+    if (print_scan_metrics) {
+      std::cout << "scan " << scan + 1u << ": " << scan_data.measurements.size()
+                << " measurements, " << objects.size() << " extracted objects, OSPA "
+                << result.ospa_scores.back() << " m\n";
+    }
+  }
+
+  result.mean_ospa = std::accumulate(result.ospa_scores.begin(), result.ospa_scores.end(), 0.0) /
+                     static_cast<double>(result.ospa_scores.size());
+  return result;
+}
+
+double EvaluateParameters(const FilterParameters& parameters,
+                          const std::vector<Simulation>& simulations, const size_t scans_to_run) {
+  if (simulations.empty()) {
+    throw std::invalid_argument("Cannot tune GGIW-PHD with no simulations");
+  }
+  double total_ospa = 0.0;
+  for (const auto& simulation : simulations) {
+    total_ospa += RunExperiment(simulation, parameters, false, scans_to_run).mean_ospa;
+  }
+  return total_ospa / static_cast<double>(simulations.size());
+}
+
+FilterParameters TuneParameters(const std::vector<Simulation>& simulations) {
+  FilterParameters best;
+  double best_score = EvaluateParameters(best, simulations, tuning_scan_count);
+  std::cout << "Initial mean OSPA: " << best_score << " m\n";
+
+  const auto tune_parameter = [&](const std::string& name, double FilterParameters::* parameter,
+                                  const std::initializer_list<double> candidates) {
+    auto parameter_best = best;
+    auto parameter_best_score = best_score;
+    for (const auto value : candidates) {
+      auto candidate = best;
+      candidate.*parameter = value;
+      const double score = EvaluateParameters(candidate, simulations, tuning_scan_count);
+      std::cout << "  " << name << '=' << value << " -> mean OSPA " << score << " m\n";
+      if (score < parameter_best_score) {
+        parameter_best = candidate;
+        parameter_best_score = score;
+      }
+    }
+    best = parameter_best;
+    best_score = parameter_best_score;
+    std::cout << "  Selected " << name << '=' << best.*parameter << " (mean OSPA " << best_score
+              << " m)\n";
+  };
+
+  tune_parameter("ps", &FilterParameters::ps, {0.9, 0.95, 0.99});
+  tune_parameter("kappa", &FilterParameters::kappa, {0.002, 0.01});
+  tune_parameter("gamma", &FilterParameters::gamma, {1.0, 5.0, 10.0, 15.0});
+  tune_parameter("max_distance", &FilterParameters::max_distance, {1.0, 2.0, 3.0, 4.0});
+  tune_parameter("truncation_threshold", &FilterParameters::truncation_threshold, {1.0e-5, 1.0e-3});
+  tune_parameter("merging_threshold", &FilterParameters::merging_threshold, {2.0, 4.0, 8.0, 10.0});
+  tune_parameter("extraction_threshold", &FilterParameters::extraction_threshold,
+                 {0.25, 0.5, 0.75});
+  std::cout << "Selected mean OSPA on tuning window: " << best_score << " m\n";
+  return best;
+}
+
 void PlotSeries(const std::vector<double>& x, const std::vector<double>& y,
-                const std::string& label, const std::string& color,
-                const std::string& marker = "", const std::string& line_style = "none") {
+                const std::string& label, const std::string& color, const std::string& marker = "",
+                const std::string& line_style = "none") {
   std::map<std::string, std::string> style = {
       {"label", label}, {"color", color}, {"linestyle", line_style}};
   if (!marker.empty()) {
@@ -272,8 +429,8 @@ void SaveAnimation(const ExperimentResult& result, const std::filesystem::path& 
     script << "  (" << scan + 1u << ", [";
     for (const auto& rectangle : result.rectangles.at(scan)) {
       script << '(' << rectangle.center_x << ", " << rectangle.center_y << ", "
-             << rectangle.half_width << ", " << rectangle.half_height << ", "
-             << rectangle.angle << "), ";
+             << rectangle.half_width << ", " << rectangle.half_height << ", " << rectangle.angle
+             << "), ";
       for (const auto& corner : GetRectangleCorners(rectangle)) {
         min_x = std::min(min_x, corner[0]);
         max_x = std::max(max_x, corner[0]);
@@ -367,14 +524,15 @@ void SavePlots(const ExperimentResult& result) {
   std::vector<double> measurement_x;
   std::vector<double> measurement_y;
   std::vector<double> measurement_time;
+  std::vector<double> clutter_x;
+  std::vector<double> clutter_y;
   std::vector<double> scan_times;
   scan_times.reserve(scan_count);
   const double separator = std::numeric_limits<double>::quiet_NaN();
 
   for (const auto& object : GetExtendedObjects()) {
     for (size_t scan = object.first_scan; scan <= object.last_scan; ++scan) {
-      const double elapsed =
-          static_cast<double>(scan - object.first_scan) * dt;
+      const double elapsed = static_cast<double>(scan - object.first_scan) * dt;
       truth_path_x.push_back(object.x + object.vx * elapsed);
       truth_path_y.push_back(object.y + object.vy * elapsed);
       truth_path_time.push_back(static_cast<double>(scan + 1u) * dt);
@@ -401,6 +559,10 @@ void SavePlots(const ExperimentResult& result) {
       measurement_y.push_back(measurement.value(1));
       measurement_time.push_back(time);
     }
+    for (const auto& measurement : result.clutter.at(scan)) {
+      clutter_x.push_back(measurement.value(0));
+      clutter_y.push_back(measurement.value(1));
+    }
   }
 
   plt::figure_size(1200, 780);
@@ -411,6 +573,7 @@ void SavePlots(const ExperimentResult& result) {
   PlotSeries(estimate_x, estimate_y, "Estimated object centers", "blue", "+");
   PlotSeries(truth_x, truth_y, "Ground-truth centers", "red", "o");
   PlotSeries(measurement_x, measurement_y, "Extended-object measurements", "green", ".");
+  PlotSeries(clutter_x, clutter_y, "Clutter detections", "magenta", "x");
   bool rectangle_label_added = false;
   for (size_t scan = 0u; scan < scan_count; scan += 20u) {
     for (const auto& rectangle : result.rectangles.at(scan)) {
@@ -478,63 +641,25 @@ void SavePlots(const ExperimentResult& result) {
 }  // namespace
 
 int main() {
-  Filter filter;
-  const auto calibration = filter.SetCalibrations(
-      "pd", 0.9, "ps", 0.98, "kappa", 1.0e-3, "gamma", 8.0,
-      "max_distance", 3.5, "truncation_threshold", 1.0e-4,
-      "merging_threshold", 8.0, "extraction_threshold", 0.5);
-  if (!calibration) {
-    throw std::runtime_error("Failed to configure GGIW-PHD: " + calibration.error());
-  }
-
-  std::mt19937 random_engine(20261214u);
-  ExperimentResult result;
-  result.estimates.reserve(scan_count);
-  result.truth.reserve(scan_count);
-  result.measurements.reserve(scan_count);
-  result.rectangles.reserve(scan_count);
-  result.object_counts.reserve(scan_count);
-  result.truth_object_counts.reserve(scan_count);
-  result.weights_sum.reserve(scan_count);
-  result.ospa_scores.reserve(scan_count);
-
+  constexpr unsigned int random_seed = 20261214u;
+  std::vector<Simulation> simulations;
+  simulations.reserve(1u);
+  simulations.push_back(GenerateSimulation(random_seed));
   std::cout << "Running GGIW-PHD for " << simulation_duration << " s with "
             << GetExtendedObjects().size()
             << " scheduled extended objects (up to 8 detections per active object/scan)\n";
-  for (size_t scan = 0u; scan < scan_count; ++scan) {
-    auto scan_data = GenerateMeasurements(scan, random_engine);
-    filter.Run(static_cast<double>(scan + 1u) * dt, scan_data.measurements);
-
-    result.estimates.push_back(filter.GetObjects());
-    result.truth.push_back(scan_data.truth);
-    result.measurements.push_back(scan_data.measurements);
-    result.rectangles.push_back(scan_data.rectangles);
-    result.object_counts.push_back(static_cast<double>(filter.GetObjects().size()));
-    result.truth_object_counts.push_back(static_cast<double>(scan_data.truth.size()));
-    result.weights_sum.push_back(filter.GetWeightsSum());
-
-    std::vector<mot::OspaPosition> estimated_positions;
-    estimated_positions.reserve(filter.GetObjects().size());
-    for (const auto& object : filter.GetObjects()) {
-      estimated_positions.push_back({object.value(0), object.value(2)});
-    }
-    std::vector<mot::OspaPosition> true_positions;
-    true_positions.reserve(scan_data.truth.size());
-    for (const auto& object : scan_data.truth) {
-      true_positions.push_back({object.value(0), object.value(1)});
-    }
-    result.ospa_scores.push_back(
-        mot::OspaDistance(estimated_positions, true_positions, ospa_cutoff, ospa_order));
-
-    std::cout << "scan " << scan + 1u << ": " << scan_data.measurements.size()
-              << " measurements, " << filter.GetObjects().size()
-              << " extracted objects, OSPA " << result.ospa_scores.back() << " m\n";
-  }
-
-  const double mean_ospa =
-      std::accumulate(result.ospa_scores.begin(), result.ospa_scores.end(), 0.0) /
-      static_cast<double>(result.ospa_scores.size());
-  std::cout << "Mean OSPA: " << mean_ospa << " m\n";
-  SavePlots(result);
+  std::cout << "Tuning parameters on the first " << tuning_scan_count << " scans (seed "
+            << random_seed << ")\n";
+  const auto best_parameters = TuneParameters(simulations);
+  const auto best_result = RunExperiment(simulations.front(), best_parameters, true);
+  std::cout << "Selected parameters: pd=" << best_parameters.pd << ", ps=" << best_parameters.ps
+            << ", kappa=" << best_parameters.kappa << ", gamma=" << best_parameters.gamma
+            << ", max_distance=" << best_parameters.max_distance
+            << ", truncation_threshold=" << best_parameters.truncation_threshold
+            << ", merging_threshold=" << best_parameters.merging_threshold
+            << ", extraction_threshold=" << best_parameters.extraction_threshold << '\n'
+            << "Mean OSPA on selected plot run (c=" << ospa_cutoff << " m, p=" << ospa_order
+            << "): " << best_result.mean_ospa << " m\n";
+  SavePlots(best_result);
   return 0;
 }
