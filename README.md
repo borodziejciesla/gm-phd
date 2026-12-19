@@ -163,13 +163,14 @@ measurements, stacks each cell for a Gaussian state update, and weights the
 result using the shared `gamma` measurement-rate parameter, detection
 probability, and clutter intensity.
 
-**Implementation scope:** this is currently a GGIW-inspired, partial
-implementation, not a full random-matrix GGIW filter. The hypothesis type
-stores only a Gaussian kinematic state and covariance; it does not store or
-update per-target Gamma or inverse-Wishart parameters. Consequently, the
-filter estimates target centers and kinematics, not object dimensions or
-shape. The extended-object example supplies spatially distributed point
-measurements, but its simulated extents are not estimated by the filter.
+**Implementation scope:** this is a partial GGIW implementation. Each
+hypothesis stores its Gaussian kinematic state and inverse-Wishart extent
+parameters; the extent is updated from the measurement-cell scatter, with
+measurement noise removed. The measurement rate `gamma` remains shared across
+hypotheses, and the extent update is an approximation for the example's
+perimeter-sampled rectangles rather than a complete random-matrix GGIW
+derivation. Extracted GGIW objects expose extent covariance, length, width,
+orientation, and degrees of freedom directly from the filter.
 
 ## 3. Implementation and Interface
 
@@ -421,27 +422,40 @@ The GGIW-PHD example simulates 25 s (250 scans at 0.1 s), with six scheduled
 objects and two to six active at a time. It uses a fixed random seed to tune
 the filter on the first 100 scans, then plots the full run. Each active object
 is a rectangle whose long axis follows its velocity vector and generates eight
-detections sampled uniformly along its perimeter per scan, with `0.2 m`
+detections sampled uniformly along its perimeter per scan, with `0.4 m`
 Gaussian sensor noise. The trajectories are spaced so active object shapes
 remain separate. A coordinate search selects `ps`, `kappa`, `gamma`,
 `max_distance`, and the pruning, merging, and extraction thresholds by
 minimizing mean OSPA (`c = 10 m`, `p = 2`) on that tuning window. The scene
 also adds Poisson-distributed clutter with mean 8 detections per scan uniformly
-distributed in a 40 m x 40 m area.
+distributed in a 50 m x 50 m area.
+
+The filter returns each extracted object's extent covariance, length, width,
+orientation, and inverse-Wishart degrees of freedom. The extent covariance is
+updated from the measurement-cell scatter after subtracting measurement noise;
+its eigenvectors and eigenvalues follow the random-matrix representation
+surveyed in [Granström et al.](https://arxiv.org/abs/1604.00970). The displayed
+rectangle dimensions map this covariance to the example's perimeter-sampling
+model and are therefore sensitive to clutter and measurement association.
 
 The OSPA score includes both localization and cardinality errors. The selected
 parameters and scores are printed when the example runs. This is a reproducible
-synthetic example, not a general performance guarantee; the current
-implementation estimates kinematics, not target extent.
+synthetic example, not a general performance guarantee.
 
-![GGIW-PHD estimated centers, ground-truth paths, and measurements](fig/ggiw/positions_xy.png)
+![GGIW-PHD estimated centers and extents, ground-truth paths, and measurements](fig/ggiw/positions_xy.png)
 
-The XY view shows the trajectories, measurements, estimated centers, and
-ground-truth rectangle outlines sampled every 20 scans. The generated
-animation shows the rectangles, per-scan detections, and estimated centers
-(one frame every two scans):
+The XY view shows estimated centers, estimated extent outlines, trajectories,
+measurements, and ground-truth rectangle outlines sampled every 20 scans. The
+`extent_dimensions.png` plot compares mean estimated and ground-truth lengths
+and widths:
 
-![GGIW-PHD extended objects, detections, and estimated centers](fig/ggiw/extended_objects.gif)
+![GGIW-PHD estimated and ground-truth object dimensions](fig/ggiw/extent_dimensions.png)
+
+The generated animation shows the ground-truth and estimated
+rectangles, per-scan detections, and estimated centers (one frame every two
+scans):
+
+![GGIW-PHD extended objects, estimated extents, detections, and centers](fig/ggiw/extended_objects.gif)
 
 ![GGIW-PHD X coordinate over time](fig/ggiw/x_vs_time.png)
 
@@ -521,11 +535,13 @@ It simulates six scheduled moving objects over 25 seconds. The long-lived
 tracks cover tens of metres and cross at two separate locations and times;
 other objects enter and leave during the run, so two to six are active at a
 time. Each active rectangle is aligned to its object's velocity and produces
-eight perimeter-sampled measurements per scan, with `0.2 m` Gaussian sensor
+eight perimeter-sampled measurements per scan, with `0.4 m` Gaussian sensor
 noise. Active rectangles are kept spatially separate. It prints extracted
-object estimates and saves six plots plus an animated GIF to `fig/ggiw/`. The
-GIF shows the rectangles, detections, and estimated centers, with one frame
-every two scans. The example uses a fixed random seed so runs are repeatable.
+object estimates and saves seven plots plus an animated GIF to `fig/ggiw/`.
+The plots and GIF include the per-scan extent estimates. The GIF shows the
+ground-truth and estimated rectangles, detections, and estimated centers, with
+one frame every two scans. The example uses a fixed random seed so runs are
+repeatable.
 
 To build only the library and tests:
 

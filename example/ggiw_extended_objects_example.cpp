@@ -27,7 +27,7 @@ using MotionModel = mot::CvMotionModel;
 using Measurement = mot::ValueWithCovariance<MotionModel::measurement_size>;
 
 constexpr size_t scan_count = 250u;
-constexpr size_t tuning_scan_count = 100u;
+constexpr size_t tuning_scan_count = 250u;
 constexpr double dt = 0.1;
 constexpr double simulation_duration = static_cast<double>(scan_count) * dt;
 constexpr double ospa_cutoff = 10.0;
@@ -35,6 +35,7 @@ constexpr double ospa_order = 2.0;
 constexpr double clutter_area_min = -20.0;
 constexpr double clutter_area_max = 30.0;
 constexpr double expected_clutter_count = 8.0;
+constexpr double sensor_noise_stddev = 0.1;
 
 class MeasurementBirthModel : public mot::BirthModelBase<MotionModel> {
  protected:
@@ -81,6 +82,14 @@ struct Rectangle {
   double center_y;
   double half_width;
   double half_height;
+  double angle;
+};
+
+struct ExtentEstimate {
+  double center_x;
+  double center_y;
+  double half_length;
+  double half_width;
   double angle;
 };
 
@@ -145,6 +154,7 @@ struct ExperimentResult {
   std::vector<std::vector<Measurement>> measurements;
   std::vector<std::vector<Measurement>> clutter;
   std::vector<std::vector<Rectangle>> rectangles;
+  std::vector<std::vector<ExtentEstimate>> extent_estimates;
   std::vector<double> object_counts;
   std::vector<double> truth_object_counts;
   std::vector<double> weights_sum;
@@ -166,7 +176,6 @@ const std::vector<ExtendedObject>& GetExtendedObjects() {
 
 ScanData GenerateMeasurements(const size_t scan, std::mt19937& random_engine) {
   constexpr size_t points_per_object = 8u;
-  constexpr double sensor_noise_stddev = 0.2;
   std::normal_distribution<double> unit_normal(0.0, 1.0);
   std::uniform_real_distribution<double> unit_uniform(0.0, 1.0);
   std::uniform_real_distribution<double> clutter_position(clutter_area_min, clutter_area_max);
@@ -281,6 +290,7 @@ ExperimentResult RunExperiment(const Simulation& simulation, const FilterParamet
   result.measurements.reserve(scans_to_run);
   result.clutter.reserve(scans_to_run);
   result.rectangles.reserve(scans_to_run);
+  result.extent_estimates.reserve(scans_to_run);
   result.object_counts.reserve(scans_to_run);
   result.truth_object_counts.reserve(scans_to_run);
   result.weights_sum.reserve(scans_to_run);
@@ -296,6 +306,16 @@ ExperimentResult RunExperiment(const Simulation& simulation, const FilterParamet
     result.measurements.push_back(scan_data.measurements);
     result.clutter.push_back(scan_data.clutter);
     result.rectangles.push_back(scan_data.rectangles);
+    std::vector<ExtentEstimate> extent_estimates;
+    for (const auto& object : objects) {
+      if (!object.extent.has_value()) {
+        continue;
+      }
+      const auto& extent = *object.extent;
+      extent_estimates.push_back({object.value(0), object.value(2), 0.5 * extent.length,
+                                  0.5 * extent.width, extent.orientation});
+    }
+    result.extent_estimates.push_back(std::move(extent_estimates));
     result.object_counts.push_back(static_cast<double>(objects.size()));
     result.truth_object_counts.push_back(static_cast<double>(scan_data.truth.size()));
     result.weights_sum.push_back(filter.GetWeightsSum());
@@ -316,7 +336,8 @@ ExperimentResult RunExperiment(const Simulation& simulation, const FilterParamet
     if (print_scan_metrics) {
       std::cout << "scan " << scan + 1u << ": " << scan_data.measurements.size()
                 << " measurements, " << objects.size() << " extracted objects, OSPA "
-                << result.ospa_scores.back() << " m\n";
+                << result.ospa_scores.back() << " m, " << result.extent_estimates.back().size()
+                << " extent estimates\n";
     }
   }
 
@@ -362,12 +383,12 @@ FilterParameters TuneParameters(const std::vector<Simulation>& simulations) {
               << " m)\n";
   };
 
-  tune_parameter("ps", &FilterParameters::ps, {0.9, 0.95, 0.99});
+  tune_parameter("ps", &FilterParameters::ps, {0.9, 0.99});
   tune_parameter("kappa", &FilterParameters::kappa, {0.002, 0.01});
-  tune_parameter("gamma", &FilterParameters::gamma, {1.0, 5.0, 10.0, 15.0});
-  tune_parameter("max_distance", &FilterParameters::max_distance, {1.0, 2.0, 3.0, 4.0});
+  tune_parameter("gamma", &FilterParameters::gamma, {1.0, 10.0});
+  tune_parameter("max_distance", &FilterParameters::max_distance, {3.0, 4.0});
   tune_parameter("truncation_threshold", &FilterParameters::truncation_threshold, {1.0e-5, 1.0e-3});
-  tune_parameter("merging_threshold", &FilterParameters::merging_threshold, {2.0, 4.0, 8.0, 10.0});
+  tune_parameter("merging_threshold", &FilterParameters::merging_threshold, {4.0, 8.0});
   tune_parameter("extraction_threshold", &FilterParameters::extraction_threshold,
                  {0.25, 0.5, 0.75});
   std::cout << "Selected mean OSPA on tuning window: " << best_score << " m\n";
@@ -446,6 +467,19 @@ void SaveAnimation(const ExperimentResult& result, const std::filesystem::path& 
     for (const auto& estimate : result.estimates.at(scan)) {
       script << '(' << estimate.value(0) << ", " << estimate.value(2) << "), ";
     }
+    script << "], [";
+    for (const auto& extent : result.extent_estimates.at(scan)) {
+      script << '(' << extent.center_x << ", " << extent.center_y << ", " << extent.half_length
+             << ", " << extent.half_width << ", " << extent.angle << "), ";
+      const auto corners = GetRectangleCorners(
+          {extent.center_x, extent.center_y, extent.half_length, extent.half_width, extent.angle});
+      for (const auto& corner : corners) {
+        min_x = std::min(min_x, corner[0]);
+        max_x = std::max(max_x, corner[0]);
+        min_y = std::min(min_y, corner[1]);
+        max_y = std::max(max_y, corner[1]);
+      }
+    }
     script << "]),\n";
   };
   for (size_t scan = 0u; scan < scan_count; scan += frame_step) {
@@ -471,11 +505,14 @@ void SaveAnimation(const ExperimentResult& result, const std::filesystem::path& 
             "estimates = ax.scatter([], [], s=55, marker='+', linewidths=1.8, color='royalblue', "
             "label='GGIW-PHD estimated centers')\n"
             "ax.legend(handles=[patches.Patch(facecolor='none', edgecolor='darkorange', "
-            "label='Ground-truth rectangles'), detections, estimates], loc='upper right')\n"
+            "label='Ground-truth rectangles'), patches.Patch(facecolor='none', "
+            "edgecolor='royalblue', linestyle='--', label='Estimated extents'), detections, "
+            "estimates], loc='upper right')\n"
             "scan_label = ax.text(0.02, 0.97, '', transform=ax.transAxes, va='top')\n"
             "rectangle_patches = []\n"
             "def update(frame_index):\n"
-            "    scan, rectangles, measured, estimated = frames[frame_index]\n"
+            "    scan, rectangles, measured, estimated, estimated_extents = "
+            "frames[frame_index]\n"
             "    for patch in rectangle_patches:\n"
             "        patch.remove()\n"
             "    rectangle_patches.clear()\n"
@@ -487,6 +524,16 @@ void SaveAnimation(const ExperimentResult& result, const std::filesystem::path& 
             "for dx, dy in local_corners]\n"
             "        patch = patches.Polygon(corners, closed=True, fill=False, "
             "edgecolor='darkorange', linewidth=1.6)\n"
+            "        ax.add_patch(patch)\n"
+            "        rectangle_patches.append(patch)\n"
+            "    for x, y, half_length, half_width, angle in estimated_extents:\n"
+            "        cosine, sine = np.cos(angle), np.sin(angle)\n"
+            "        local_corners = [(-half_length, -half_width), (half_length, -half_width), "
+            "(half_length, half_width), (-half_length, half_width)]\n"
+            "        corners = [(x + dx * cosine - dy * sine, y + dx * sine + dy * cosine) "
+            "for dx, dy in local_corners]\n"
+            "        patch = patches.Polygon(corners, closed=True, fill=False, "
+            "edgecolor='royalblue', linestyle='--', linewidth=1.3)\n"
             "        ax.add_patch(patch)\n"
             "        rectangle_patches.append(patch)\n"
             "    detections.set_offsets(np.asarray(measured).reshape((-1, 2)))\n"
@@ -592,6 +639,24 @@ void SavePlots(const ExperimentResult& result) {
       rectangle_label_added = true;
     }
   }
+  bool extent_label_added = false;
+  for (size_t scan = 0u; scan < scan_count; scan += 20u) {
+    for (const auto& extent : result.extent_estimates.at(scan)) {
+      const auto corners = GetRectangleCorners(
+          {extent.center_x, extent.center_y, extent.half_length, extent.half_width, extent.angle});
+      std::vector<double> extent_x;
+      std::vector<double> extent_y;
+      extent_x.reserve(corners.size());
+      extent_y.reserve(corners.size());
+      for (const auto& corner : corners) {
+        extent_x.push_back(corner[0]);
+        extent_y.push_back(corner[1]);
+      }
+      PlotSeries(extent_x, extent_y, extent_label_added ? "" : "Estimated extents (every 20 scans)",
+                 "royalblue", "", "--");
+      extent_label_added = true;
+    }
+  }
   SavePlot(output_directory / "positions_xy.png");
 
   plt::figure_size(1200, 780);
@@ -634,6 +699,51 @@ void SavePlots(const ExperimentResult& result) {
   plt::ylabel("OSPA [m]");
   PlotSeries(scan_times, result.ospa_scores, "OSPA", "blue", "", "-");
   SavePlot(output_directory / "ospa.png");
+
+  std::vector<double> estimated_mean_lengths;
+  std::vector<double> estimated_mean_widths;
+  std::vector<double> truth_mean_lengths;
+  std::vector<double> truth_mean_widths;
+  estimated_mean_lengths.reserve(scan_count);
+  estimated_mean_widths.reserve(scan_count);
+  truth_mean_lengths.reserve(scan_count);
+  truth_mean_widths.reserve(scan_count);
+  for (size_t scan = 0u; scan < scan_count; ++scan) {
+    const auto& extents = result.extent_estimates.at(scan);
+    if (extents.empty()) {
+      estimated_mean_lengths.push_back(separator);
+      estimated_mean_widths.push_back(separator);
+    } else {
+      double length_sum = 0.0;
+      double width_sum = 0.0;
+      for (const auto& extent : extents) {
+        length_sum += 2.0 * extent.half_length;
+        width_sum += 2.0 * extent.half_width;
+      }
+      estimated_mean_lengths.push_back(length_sum / static_cast<double>(extents.size()));
+      estimated_mean_widths.push_back(width_sum / static_cast<double>(extents.size()));
+    }
+
+    const auto& rectangles = result.rectangles.at(scan);
+    double length_sum = 0.0;
+    double width_sum = 0.0;
+    for (const auto& rectangle : rectangles) {
+      length_sum += 2.0 * rectangle.half_width;
+      width_sum += 2.0 * rectangle.half_height;
+    }
+    truth_mean_lengths.push_back(length_sum / static_cast<double>(rectangles.size()));
+    truth_mean_widths.push_back(width_sum / static_cast<double>(rectangles.size()));
+  }
+
+  plt::figure_size(1200, 780);
+  plt::title("Mean estimated object dimensions");
+  plt::xlabel("Time [s]");
+  plt::ylabel("Dimension [m]");
+  PlotSeries(scan_times, truth_mean_lengths, "Ground-truth length", "darkorange", "", "--");
+  PlotSeries(scan_times, truth_mean_widths, "Ground-truth width", "red", "", "--");
+  PlotSeries(scan_times, estimated_mean_lengths, "Estimated length", "royalblue", "", "-");
+  PlotSeries(scan_times, estimated_mean_widths, "Estimated width", "cyan", "", "-");
+  SavePlot(output_directory / "extent_dimensions.png");
 
   SaveAnimation(result, output_directory / "extended_objects.gif");
 }

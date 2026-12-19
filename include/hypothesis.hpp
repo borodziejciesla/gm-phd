@@ -1,6 +1,9 @@
 #ifndef GM_PHD_INCLUDE_HYPOTHESIS_HPP_
 #define GM_PHD_INCLUDE_HYPOTHESIS_HPP_
 
+#include <optional>
+
+#include "extent.hpp"
 #include "helpers.hpp"
 
 namespace mot {
@@ -15,6 +18,7 @@ struct Hypothesis {
   double weight = 0.0;
   StateVector state = StateVector::Zero();
   StateMatrix covariance = StateMatrix::Zero();
+  std::optional<InverseWishartExtent<measurement_size>> extent;
 
   double predicted_weight = 0.0;
   StateVector predicted_state = StateVector::Zero();

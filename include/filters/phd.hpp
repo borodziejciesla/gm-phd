@@ -88,9 +88,11 @@ class Phd : public CalibratedObject {
    */
   void MoveSensor(const SensorPoseVector& sensor_pose_delta,
                   const SensorPoseMatrix& sensor_pose_delta_covariance) {
-    const auto move = [&sensor_pose_delta, &sensor_pose_delta_covariance](auto& item) {
+    const auto yaw = sensor_pose_delta(2);
+    const auto move = [this, &sensor_pose_delta, &sensor_pose_delta_covariance, yaw](auto& item) {
       TransformToSensorFrame(item.state, item.covariance, sensor_pose_delta,
                              sensor_pose_delta_covariance);
+      TransformAdditionalHypothesisState(item, yaw);
     };
 
     std::for_each(std::execution::par, working_hypotheses_.begin(), working_hypotheses_.end(),
@@ -98,16 +100,15 @@ class Phd : public CalibratedObject {
     for (auto& object : objects_) {
       TransformToSensorFrame(object.value, object.covariance, sensor_pose_delta,
                              sensor_pose_delta_covariance);
+      TransformAdditionalObjectState(object, yaw);
     }
   }
 
   /**
    * @brief Get the list of extracted objects from the current cycle
    *
-   * @return const std::vector<Object>& list of tracked objects, where each object contains its
-   * state and covariance. Note that the state is in the sensor frame, and the covariance is in the
-   * state space. The list is updated at the end of each cycle, and can be used for output or
-   * visualization.
+   * @return Extracted objects with their state and covariance. GGIW objects also contain an
+   * optional spatial extent estimate. The state is in the sensor frame.
    */
   const std::vector<Object>& GetObjects(void) const { return objects_; }
 
@@ -238,6 +239,12 @@ class Phd : public CalibratedObject {
    */
   virtual void MakeMeasurementUpdate(const std::vector<Measurement>& measurements) = 0;
 
+  virtual void MergeAdditionalHypothesisState(
+      PhdHypothesis&, const std::vector<PhdHypothesis>&) {}
+  virtual void PopulateAdditionalObjectState(Object&, const PhdHypothesis&) const {}
+  virtual void TransformAdditionalHypothesisState(PhdHypothesis&, double) {}
+  virtual void TransformAdditionalObjectState(Object&, double) {}
+
   /**
    * @brief Prune the hypotheses
    *
@@ -292,6 +299,7 @@ class Phd : public CalibratedObject {
                   (n.weight / acc.weight) * (n.covariance + (diff) * (diff).transpose());
               return sum;
             });
+        MergeAdditionalHypothesisState(accumulated_hypothesis, merged);
         output_hypotheses_.push_back(accumulated_hypothesis);
       }
     }
@@ -311,7 +319,11 @@ class Phd : public CalibratedObject {
     objects_.clear();
     for (const auto& hypothesis : output_hypotheses_) {
       if (hypothesis.weight > extraction_threshold_) {
-        objects_.push_back({hypothesis.state, hypothesis.covariance});
+        Object object;
+        object.value = hypothesis.state;
+        object.covariance = hypothesis.covariance;
+        PopulateAdditionalObjectState(object, hypothesis);
+        objects_.push_back(std::move(object));
       }
     }
   }

@@ -11,8 +11,11 @@
 #include <optional>
 #include <random>
 #include <ranges>
+#include <stdexcept>
 #include <tuple>
 #include <vector>
+
+#include <Eigen/Eigenvalues>
 
 #include "calibrated_object.hpp"
 #include "distnce_partitioner.hpp"
@@ -50,9 +53,13 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
  public:
   using Base = Phd<MotionModel, BirthModelType>;
   using typename Base::Measurement;
+  using typename Base::MeasurementVector;
+  using typename Base::Object;
   using typename Base::PhdHypothesis;
 
  protected:
+  using ExtentState = InverseWishartExtent<MotionModel::measurement_size>;
+  using ExtentMatrix = typename ExtentState::Matrix;
   using Partitioner = PartitionerBase<MotionModel::measurement_size>;
   using PartitionerDstance = DistancePartitioner<MotionModel::measurement_size>;
 
@@ -70,6 +77,9 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     this->calibrations_["extraction_threshold"] = std::ref(this->extraction_threshold_);
     this->calibrations_["max_distance"] = std::ref(this->max_distance_);
     this->calibrations_["gamma"] = std::ref(this->gamma_);
+    this->calibrations_["extent_prior_mean"] = std::ref(extent_prior_mean_);
+    this->calibrations_["extent_prior_degrees_of_freedom"] =
+        std::ref(extent_prior_degrees_of_freedom_);
 
     // Create partitioners for merging hypotheses
     this->partitioners_.emplace_back(std::make_unique<PartitionerDstance>());
@@ -92,6 +102,7 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
    * update step.
    */
   void MakeMeasurementUpdate(const std::vector<Measurement>& measurements) {
+    InitializeExtents();
     MakePartitioning(measurements);
     if (measurements.empty() || partition_indices_.empty()) {
       return;
@@ -117,6 +128,8 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
           continue;
         }
 
+        const auto extent_update =
+            MakeExtentMeasurementUpdate(measurements, cell_indices);
         std::vector<PhdHypothesis> cell_hypotheses;
         cell_hypotheses.reserve(this->working_hypotheses_.size());
         double detection_sum = 0.0;
@@ -223,6 +236,9 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
               !updated_hypothesis.covariance.allFinite()) {
             continue;
           }
+          if (extent_update.has_value()) {
+            ApplyExtentUpdate(updated_hypothesis, *extent_update);
+          }
           detection_sum += detection_term;
           cell_hypotheses.push_back(updated_hypothesis);
         }
@@ -247,7 +263,198 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
                                      measurement_hypotheses.end());
   }
 
+  void MergeAdditionalHypothesisState(
+      PhdHypothesis& merged_hypothesis,
+      const std::vector<PhdHypothesis>& hypotheses) override {
+    constexpr double dimension = static_cast<double>(MotionModel::measurement_size);
+    double total_weight = 0.0;
+    double degrees_of_freedom = 0.0;
+    ExtentMatrix mean_extent = ExtentMatrix::Zero();
+    for (const auto& hypothesis : hypotheses) {
+      if (!hypothesis.extent.has_value()) {
+        continue;
+      }
+      const auto& extent = *hypothesis.extent;
+      const double denominator = extent.degrees_of_freedom - dimension - 1.0;
+      if (!(denominator > 0.0)) {
+        continue;
+      }
+      const double weight = hypothesis.weight;
+      mean_extent.noalias() +=
+          weight * extent.scale_matrix / denominator;
+      degrees_of_freedom += weight * extent.degrees_of_freedom;
+      total_weight += weight;
+    }
+
+    if (!(total_weight > 0.0)) {
+      merged_hypothesis.extent.reset();
+      return;
+    }
+    mean_extent /= total_weight;
+    degrees_of_freedom /= total_weight;
+    merged_hypothesis.extent = ExtentState{
+        mean_extent * (degrees_of_freedom - dimension - 1.0), degrees_of_freedom};
+  }
+
+  void PopulateAdditionalObjectState(Object& object,
+                                     const PhdHypothesis& hypothesis) const override {
+    if constexpr (MotionModel::measurement_size == 2u) {
+      if (!hypothesis.extent.has_value()) {
+        return;
+      }
+      const auto& extent = *hypothesis.extent;
+      const double denominator =
+          extent.degrees_of_freedom -
+          static_cast<double>(MotionModel::measurement_size) - 1.0;
+      if (!(denominator > 0.0)) {
+        return;
+      }
+
+      const Eigen::Matrix2d covariance = extent.scale_matrix / denominator;
+      Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> solver(covariance);
+      if (solver.info() != Eigen::Success || !solver.eigenvalues().allFinite() ||
+          !solver.eigenvectors().allFinite() || !(solver.eigenvalues()(0) > 0.0) ||
+          !(solver.eigenvalues()(1) > 0.0)) {
+        return;
+      }
+
+      const double variance_ratio =
+          solver.eigenvalues()(0) / solver.eigenvalues()(1);
+      double lower_ratio = 0.0;
+      double upper_ratio = 1.0;
+      for (size_t iteration = 0u; iteration < 48u; ++iteration) {
+        const double ratio = 0.5 * (lower_ratio + upper_ratio);
+        const double predicted_ratio =
+            ratio * ratio * (1.0 + ratio / 3.0) / (ratio + 1.0 / 3.0);
+        if (predicted_ratio < variance_ratio) {
+          lower_ratio = ratio;
+        } else {
+          upper_ratio = ratio;
+        }
+      }
+
+      const double axis_ratio = 0.5 * (lower_ratio + upper_ratio);
+      const double major_variance_factor =
+          (1.0 / 3.0 + axis_ratio) / (1.0 + axis_ratio);
+      const double half_length =
+          std::sqrt(solver.eigenvalues()(1) / major_variance_factor);
+      const auto major_axis = solver.eigenvectors().col(1);
+      const double orientation = std::atan2(major_axis(1), major_axis(0));
+      if (!std::isfinite(half_length) || !std::isfinite(orientation)) {
+        return;
+      }
+
+      object.extent = mot::ObjectExtent{
+          covariance, 2.0 * half_length, 2.0 * half_length * axis_ratio, orientation,
+          extent.degrees_of_freedom};
+    }
+  }
+
+  void TransformAdditionalHypothesisState(PhdHypothesis& hypothesis,
+                                          const double yaw) override {
+    if constexpr (MotionModel::measurement_size == 2u) {
+      if (!hypothesis.extent.has_value()) {
+        return;
+      }
+      const double cosine = std::cos(yaw);
+      const double sine = std::sin(yaw);
+      Eigen::Matrix2d rotation;
+      rotation << cosine, sine, -sine, cosine;
+      hypothesis.extent->scale_matrix =
+          rotation * hypothesis.extent->scale_matrix * rotation.transpose();
+    }
+  }
+
+  void TransformAdditionalObjectState(Object& object, const double yaw) override {
+    if (!object.extent.has_value()) {
+      return;
+    }
+    const double cosine = std::cos(yaw);
+    const double sine = std::sin(yaw);
+    Eigen::Matrix2d rotation;
+    rotation << cosine, sine, -sine, cosine;
+    object.extent->covariance =
+        rotation * object.extent->covariance * rotation.transpose();
+    object.extent->orientation -= yaw;
+    object.extent->orientation =
+        std::remainder(object.extent->orientation, 2.0 * std::numbers::pi);
+  }
+
  private:
+  struct ExtentMeasurementUpdate {
+    ExtentMatrix scatter;
+    double measurement_count;
+  };
+
+  void InitializeExtents() {
+    constexpr double dimension = static_cast<double>(MotionModel::measurement_size);
+    if (!(extent_prior_degrees_of_freedom_ > dimension + 1.0) ||
+        !(extent_prior_mean_ > 0.0) || !std::isfinite(extent_prior_mean_) ||
+        !std::isfinite(extent_prior_degrees_of_freedom_)) {
+      throw std::invalid_argument("GGIW extent prior parameters are invalid");
+    }
+
+    for (auto& hypothesis : this->working_hypotheses_) {
+      if (!hypothesis.extent.has_value()) {
+        hypothesis.extent = ExtentState{
+            extent_prior_mean_ * (extent_prior_degrees_of_freedom_ - dimension - 1.0) *
+                ExtentMatrix::Identity(),
+            extent_prior_degrees_of_freedom_};
+      }
+    }
+  }
+
+  std::optional<ExtentMeasurementUpdate> MakeExtentMeasurementUpdate(
+      const std::vector<Measurement>& measurements,
+      const std::vector<size_t>& cell_indices) const {
+    if (cell_indices.size() < 2u) {
+      return std::nullopt;
+    }
+
+    MeasurementVector mean = MeasurementVector::Zero();
+    ExtentMatrix mean_noise = ExtentMatrix::Zero();
+    for (const size_t index : cell_indices) {
+      const auto& measurement = measurements.at(index);
+      if (!measurement.value.allFinite() || !measurement.covariance.allFinite()) {
+        throw std::invalid_argument("GGIW extent update received a non-finite measurement");
+      }
+      mean += measurement.value;
+      mean_noise += measurement.covariance;
+    }
+    const double count = static_cast<double>(cell_indices.size());
+    mean /= count;
+    mean_noise /= count;
+
+    ExtentMatrix scatter = ExtentMatrix::Zero();
+    for (const size_t index : cell_indices) {
+      const auto residual = measurements.at(index).value - mean;
+      scatter.noalias() += residual * residual.transpose();
+    }
+    scatter -= static_cast<double>(cell_indices.size() - 1u) * mean_noise;
+    scatter = 0.5 * (scatter + scatter.transpose());
+
+    Eigen::SelfAdjointEigenSolver<ExtentMatrix> solver(scatter);
+    if (solver.info() != Eigen::Success || !solver.eigenvalues().allFinite() ||
+        !solver.eigenvectors().allFinite()) {
+      throw std::runtime_error("Failed to compute GGIW extent measurement scatter");
+    }
+    const ExtentMatrix corrected_scatter =
+        solver.eigenvectors() *
+        solver.eigenvalues().cwiseMax(0.0).asDiagonal() *
+        solver.eigenvectors().transpose();
+
+    return ExtentMeasurementUpdate{corrected_scatter, count};
+  }
+
+  void ApplyExtentUpdate(PhdHypothesis& hypothesis,
+                         const ExtentMeasurementUpdate& update) const {
+    if (!hypothesis.extent.has_value()) {
+      throw std::logic_error("GGIW extent was not initialized before measurement update");
+    }
+    hypothesis.extent->scale_matrix += update.scatter;
+    hypothesis.extent->degrees_of_freedom += update.measurement_count;
+  }
+
   void MakePartitioning(const std::vector<Measurement>& measurements) {
     partition_indices_.clear();
 
@@ -351,6 +558,9 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
                                                           ///< hypotheses and their corresponding
                                                           ///< partitions.
   double gamma_ = 1.0;  ///< [-] Mean number of measurements generated by an extended target
+  double extent_prior_mean_ = 0.5;  ///< [m^2] Prior expected measurement spread per axis
+  double extent_prior_degrees_of_freedom_ =
+      static_cast<double>(MotionModel::measurement_size + 3u);
 };
 };  //  namespace mot
 
