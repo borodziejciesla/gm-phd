@@ -14,13 +14,17 @@ class SensorMovementTestPhd : public TestPhd {
   using StateMatrix = TestPhd::StateMatrix;
   using PhdHypothesis = TestPhd::PhdHypothesis;
   using Measurement = TestPhd::Measurement;
+  using Object = TestPhd::Object;
 
   void AddEstimate(const StateVector& state, const StateMatrix& covariance) {
     PhdHypothesis hypothesis;
     hypothesis.state = state;
     hypothesis.covariance = covariance;
     this->working_hypotheses_.push_back(hypothesis);
-    this->objects_.push_back({state, covariance});
+    Object object;
+    object.value = state;
+    object.covariance = covariance;
+    this->objects_.push_back(object);
   }
 
   const PhdHypothesis& GetEstimate() const { return this->working_hypotheses_.front(); }
