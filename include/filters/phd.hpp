@@ -228,6 +228,7 @@ class Phd : public CalibratedObject {
   }
 
   virtual double GetMissedDetectionProbability(void) const { return 1.0 - pd_; }
+  virtual bool PruneLowWeightHypothesesBeforeMerging(void) const { return true; }
 
   /**
    * @brief Update the hypotheses based on the measurements
@@ -253,11 +254,13 @@ class Phd : public CalibratedObject {
   void Prune(void) {
     std::vector<PhdHypothesis> merged;
     merged.reserve(working_hypotheses_.size());
+    const bool prune_before_merging = PruneLowWeightHypothesesBeforeMerging();
 
     for (auto& l : working_hypotheses_) {
       merged.clear();
 
-      if (l.weight > truncation_threshold_) {
+      if (l.weight > 0.0 && std::isfinite(l.weight) &&
+          (!prune_before_merging || l.weight > truncation_threshold_)) {
         if (l.is_merged) {
           continue;
         }
@@ -300,7 +303,9 @@ class Phd : public CalibratedObject {
               return sum;
             });
         MergeAdditionalHypothesisState(accumulated_hypothesis, merged);
-        output_hypotheses_.push_back(accumulated_hypothesis);
+        if (accumulated_hypothesis.weight > truncation_threshold_) {
+          output_hypotheses_.push_back(accumulated_hypothesis);
+        }
       }
     }
   }

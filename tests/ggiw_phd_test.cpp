@@ -65,6 +65,23 @@ TEST(GgiwPhdTests, UpdatesAClusterOfMeasurements) {
   EXPECT_GT(filter.GetWeightsSum(), 0.0);
 }
 
+TEST(GgiwPhdTests, RetainsLargeMeasurementClusters) {
+  for (const size_t measurement_count : {20u, 30u, 40u}) {
+    SCOPED_TRACE(measurement_count);
+    GgiwFilter filter;
+    std::vector<Measurement> measurements;
+    measurements.reserve(measurement_count);
+    for (size_t index = 0u; index < measurement_count; ++index) {
+      measurements.push_back(MakeMeasurement(0.01 * static_cast<double>(index), 0.0));
+    }
+
+    filter.Run(0.1, measurements);
+
+    EXPECT_FALSE(filter.GetObjects().empty());
+    EXPECT_TRUE(std::isfinite(filter.GetWeightsSum()));
+  }
+}
+
 TEST(GgiwPhdTests, ExtractedObjectsExposeUpdatedDimensions) {
   GgiwFilter filter;
   ASSERT_TRUE(filter.SetCalibrations("gamma", 8.0, "kappa", 1.0e-4, "max_distance", 5.0,

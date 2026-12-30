@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <execution>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <numbers>
@@ -113,6 +114,8 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
   double GetMissedDetectionProbability(void) const override {
     return 1.0 - (1.0 - std::exp(-gamma_)) * this->pd_;
   }
+
+  bool PruneLowWeightHypothesesBeforeMerging(void) const override { return false; }
 
   /**
    * @brief Update the hypotheses based on the measurements
@@ -268,6 +271,11 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     double measurement_count;
   };
 
+  struct WeightedHypothesis {
+    PhdHypothesis hypothesis;
+    double log_weight;
+  };
+
   /**
    * @brief Build measurement hypotheses for every non-empty partition cell.
    * @param measurements Measurements grouped by the current partitioning.
@@ -323,9 +331,9 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
   std::vector<PhdHypothesis> MakeCellMeasurementHypotheses(
       const std::vector<Measurement>& measurements, const std::vector<size_t>& cell_indices) {
     const auto extent_update = MakeExtentMeasurementUpdate(measurements, cell_indices);
-    std::vector<PhdHypothesis> cell_hypotheses;
-    cell_hypotheses.reserve(this->working_hypotheses_.size());
-    double detection_sum = 0.0;
+    std::vector<WeightedHypothesis> weighted_hypotheses;
+    weighted_hypotheses.reserve(this->working_hypotheses_.size());
+    double max_log_weight = -std::numeric_limits<double>::infinity();
 
     for (const auto& hypothesis : this->working_hypotheses_) {
       auto updated_hypothesis =
@@ -333,17 +341,36 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
       if (!updated_hypothesis.has_value()) {
         continue;
       }
-      detection_sum += updated_hypothesis->weight;
-      cell_hypotheses.push_back(std::move(*updated_hypothesis));
+      max_log_weight = std::max(max_log_weight, updated_hypothesis->log_weight);
+      weighted_hypotheses.push_back(std::move(*updated_hypothesis));
     }
 
-    const double d_w = detection_sum + (cell_indices.size() == 1u ? 1.0 : 0.0);
-    if (!(d_w > 0.0) || !std::isfinite(d_w)) {
+    if (weighted_hypotheses.empty()) {
       return {};
     }
 
-    for (auto& hypothesis : cell_hypotheses) {
-      hypothesis.weight /= d_w;
+    const bool include_clutter = cell_indices.size() == 1u;
+    const double log_scale = include_clutter ? std::max(max_log_weight, 0.0) : max_log_weight;
+    double normalization_denominator = 0.0;
+    for (const auto& hypothesis : weighted_hypotheses) {
+      normalization_denominator += std::exp(hypothesis.log_weight - log_scale);
+    }
+    if (include_clutter) {
+      normalization_denominator += std::exp(-log_scale);
+    }
+    if (!(normalization_denominator > 0.0) || !std::isfinite(normalization_denominator)) {
+      return {};
+    }
+
+    std::vector<PhdHypothesis> cell_hypotheses;
+    cell_hypotheses.reserve(weighted_hypotheses.size());
+    for (auto& weighted_hypothesis : weighted_hypotheses) {
+      weighted_hypothesis.hypothesis.weight =
+          std::exp(weighted_hypothesis.log_weight - log_scale) / normalization_denominator;
+      if (weighted_hypothesis.hypothesis.weight > 0.0 &&
+          std::isfinite(weighted_hypothesis.hypothesis.weight)) {
+        cell_hypotheses.push_back(std::move(weighted_hypothesis.hypothesis));
+      }
     }
     return cell_hypotheses;
   }
@@ -356,7 +383,7 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
    * @param extent_update Optional extent statistics for this cell.
    * @return The updated hypothesis, or no value if the update is invalid.
    */
-  std::optional<PhdHypothesis> MakeHypothesisMeasurementUpdate(
+  std::optional<WeightedHypothesis> MakeHypothesisMeasurementUpdate(
       const std::vector<Measurement>& measurements, const std::vector<size_t>& cell_indices,
       const PhdHypothesis& hypothesis,
       const std::optional<ExtentMeasurementUpdate>& extent_update) const {
@@ -367,14 +394,15 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
 
     const auto& [stacked_measurement, stacked_mean, stacked_innovation, stacked_measurement_noise] =
         *stacked;
-    const double likelihood = NormPdfDynamic(stacked_measurement, stacked_mean, stacked_innovation);
-    if (!(likelihood > 0.0) || !std::isfinite(likelihood)) {
+    const auto log_likelihood =
+        LogNormPdfDynamic(stacked_measurement, stacked_mean, stacked_innovation);
+    if (!log_likelihood.has_value()) {
       return std::nullopt;
     }
 
-    const auto detection_term =
-        MakeDetectionTerm(likelihood, cell_indices.size(), hypothesis.predicted_weight);
-    if (!detection_term.has_value()) {
+    const auto log_detection_term =
+        MakeLogDetectionTerm(*log_likelihood, cell_indices.size(), hypothesis.predicted_weight);
+    if (!log_detection_term.has_value()) {
       return std::nullopt;
     }
 
@@ -385,7 +413,6 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     }
 
     PhdHypothesis updated_hypothesis = hypothesis;
-    updated_hypothesis.weight = *detection_term;
     updated_hypothesis.state =
         hypothesis.predicted_state + *gain * (stacked_measurement - stacked_mean);
 
@@ -401,28 +428,27 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     if (extent_update.has_value()) {
       ApplyExtentUpdate(updated_hypothesis, *extent_update);
     }
-    return updated_hypothesis;
+    return WeightedHypothesis{std::move(updated_hypothesis), *log_detection_term};
   }
 
   /**
-   * @brief Compute the measurement detection weight including clutter correction.
-   * @param likelihood Likelihood of the stacked measurements.
+   * @brief Compute the log measurement detection weight including clutter correction.
+   * @param log_likelihood Log likelihood of the stacked measurements.
    * @param measurement_count Number of measurements in the cell.
    * @param predicted_weight Predicted weight of the hypothesis.
-   * @return The finite positive detection weight, or no value if invalid.
+   * @return The finite log detection weight, or no value if invalid.
    */
-  std::optional<double> MakeDetectionTerm(const double likelihood, const size_t measurement_count,
-                                          const double predicted_weight) const {
-    if (!(gamma_ > 0.0) || !std::isfinite(gamma_)) {
+  std::optional<double> MakeLogDetectionTerm(const double log_likelihood,
+                                             const size_t measurement_count,
+                                             const double predicted_weight) const {
+    if (!(gamma_ > 0.0) || !std::isfinite(gamma_) || !(this->pd_ > 0.0) ||
+        !std::isfinite(this->pd_) || !(predicted_weight > 0.0) ||
+        !std::isfinite(predicted_weight) || !std::isfinite(log_likelihood)) {
       return std::nullopt;
     }
     const double log_gamma_factor =
         static_cast<double>(measurement_count) * std::log(gamma_) - gamma_;
     if (!std::isfinite(log_gamma_factor)) {
-      return std::nullopt;
-    }
-    const double gamma_factor = std::exp(log_gamma_factor);
-    if (!(gamma_factor > 0.0) || !std::isfinite(gamma_factor)) {
       return std::nullopt;
     }
 
@@ -434,20 +460,13 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     if (!std::isfinite(log_clutter_factor)) {
       return std::nullopt;
     }
-    const double clutter_factor = std::exp(log_clutter_factor);
-    if (!(clutter_factor > 0.0) || !std::isfinite(clutter_factor)) {
-      return std::nullopt;
-    }
 
-    const double phi = likelihood / clutter_factor;
-    if (!std::isfinite(phi)) {
+    const double log_detection_term = log_gamma_factor + std::log(this->pd_) + log_likelihood -
+                                      log_clutter_factor + std::log(predicted_weight);
+    if (!std::isfinite(log_detection_term)) {
       return std::nullopt;
     }
-    const double detection_term = gamma_factor * this->pd_ * phi * predicted_weight;
-    if (!(detection_term > 0.0) || !std::isfinite(detection_term)) {
-      return std::nullopt;
-    }
-    return detection_term;
+    return log_detection_term;
   }
 
   /**
@@ -662,33 +681,40 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
   }
 
   /**
-   * @brief Evaluate a multivariate normal probability density.
+   * @brief Evaluate the log-density of a multivariate normal distribution.
    * @param[in] value Measurement vector at which to evaluate the density.
    * @param[in] mean Mean of the distribution.
    * @param[in] covariance Covariance matrix of the distribution.
-   * @return The probability density, or zero if the inputs or factorization are invalid.
+   * @return The log-density, or no value if the inputs or factorization are invalid.
    */
-  static double NormPdfDynamic(const Eigen::VectorXd& value, const Eigen::VectorXd& mean,
-                               const Eigen::MatrixXd& covariance) {
+  static std::optional<double> LogNormPdfDynamic(const Eigen::VectorXd& value,
+                                                 const Eigen::VectorXd& mean,
+                                                 const Eigen::MatrixXd& covariance) {
     if (value.size() != mean.size() || covariance.rows() != covariance.cols() ||
         covariance.rows() != value.size() || !value.allFinite() || !mean.allFinite() ||
         !covariance.allFinite()) {
-      return 0.0;
+      return std::nullopt;
     }
 
     Eigen::LLT<Eigen::MatrixXd> factorization(covariance);
     if (factorization.info() != Eigen::Success) {
-      return 0.0;
+      return std::nullopt;
     }
 
     const Eigen::VectorXd difference = value - mean;
     const Eigen::VectorXd solved = factorization.solve(difference);
+    if (!solved.allFinite()) {
+      return std::nullopt;
+    }
     const double log_determinant =
         2.0 * factorization.matrixL().toDenseMatrix().diagonal().array().log().sum();
     const double exponent =
         -0.5 * (static_cast<double>(value.size()) * std::log(2.0 * std::numbers::pi) +
                 log_determinant + difference.dot(solved));
-    return std::exp(exponent);
+    if (!std::isfinite(exponent)) {
+      return std::nullopt;
+    }
+    return exponent;
   }
 
   double max_distance_ = 2.0;  ///< [m] Maximum distance for merging hypotheses based on their
