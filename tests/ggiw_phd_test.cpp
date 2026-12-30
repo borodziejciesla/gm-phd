@@ -27,6 +27,17 @@ TEST(GgiwPhdTests, ConstructorExposesGammaCalibration) {
   EXPECT_DOUBLE_EQ(filter.GetCalibration<double>("gamma").value(), 2.0);
 }
 
+TEST(GgiwPhdTests, MissedDetectionProbabilityUsesMeasurementRate) {
+  GgiwFilter filter;
+  ASSERT_TRUE(filter.SetCalibrations("pd", 0.5, "gamma", 2.0).has_value());
+
+  filter.Run(0.1, {});
+
+  const double expected =
+      0.5 * 0.8 * (1.0 - (1.0 - std::exp(-2.0)) * 0.5);
+  EXPECT_NEAR(filter.GetWeightsSum(), expected, 1.0e-12);
+}
+
 TEST(GgiwPhdTests, HandlesEmptyMeasurements) {
   GgiwFilter filter;
 

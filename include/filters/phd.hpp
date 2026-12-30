@@ -212,15 +212,13 @@ class Phd : public CalibratedObject {
   /**
    * @brief Update the weights, states and covariances of existing hypotheses based on the predicted
    * values and the probability of detection. The weights are updated by multiplying the predicted
-   * weight by the probability of missed detection (1 - pd), while the states and covariances are
-   * updated by copying the predicted state and covariance. This step is done in parallel using the
-   * standard library's parallel algorithms, which allows for efficient processing of a large
-   * number of hypotheses. The updated hypotheses are stored in the working list of hypotheses,
-   * which will be used for the measurement update step.
+   * weight by the filter's missed-detection probability, while states and covariances are copied
+   * from the predictions. The update runs in parallel.
    */
   void UpdateExistedHypothesis(void) {
-    auto update = [this](PhdHypothesis& hypothesis) {
-      hypothesis.weight = (1.0 - pd_) * hypothesis.predicted_weight;
+    const double missed_detection_probability = GetMissedDetectionProbability();
+    auto update = [this, missed_detection_probability](PhdHypothesis& hypothesis) {
+      hypothesis.weight = missed_detection_probability * hypothesis.predicted_weight;
       hypothesis.state = hypothesis.predicted_state;
       hypothesis.covariance = hypothesis.predicted_covariance;
     };
@@ -228,6 +226,8 @@ class Phd : public CalibratedObject {
     std::for_each(std::execution::par, working_hypotheses_.begin(), working_hypotheses_.end(),
                   update);
   }
+
+  virtual double GetMissedDetectionProbability(void) const { return 1.0 - pd_; }
 
   /**
    * @brief Update the hypotheses based on the measurements

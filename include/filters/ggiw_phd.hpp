@@ -110,6 +110,10 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
   virtual ~GgiwPhd(void) = default;
 
  protected:
+  double GetMissedDetectionProbability(void) const override {
+    return 1.0 - (1.0 - std::exp(-gamma_)) * this->pd_;
+  }
+
   /**
    * @brief Update the hypotheses based on the measurements
    *
