@@ -23,9 +23,9 @@ add_executable(${TEST_PROJECT_NAME}
     gm_phd_test.cpp
     ggiw_phd_test.cpp
     phd_sensor_movement_test.cpp
-
-    $<TARGET_OBJECTS:gm-phd>
 )
+
+target_include_directories(${TEST_PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../example)
 
 target_link_libraries(${TEST_PROJECT_NAME}
     gtest 

@@ -19,18 +19,16 @@ include(GNUInstallDirs)
 find_package(Eigen3 3.3 REQUIRED NO_MODULE)
 find_package(TBB REQUIRED)
 
-add_library(${PROJECT_NAME}
-  src/cv_motion_model.cpp
-)
+add_library(${PROJECT_NAME} INTERFACE)
 
 if(CMAKE_VERSION VERSION_LESS "3.25")
-    target_compile_options(${PROJECT_NAME} PUBLIC -std=c++2c)
+    target_compile_options(${PROJECT_NAME} INTERFACE -std=c++2c)
 else()
-    target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_26)
+    target_compile_features(${PROJECT_NAME} INTERFACE cxx_std_26)
 endif()
 
 target_include_directories(${PROJECT_NAME}
-  PUBLIC
+  INTERFACE
     include
     include/birth
     include/filters
@@ -40,8 +38,9 @@ target_include_directories(${PROJECT_NAME}
 )
 
 target_link_libraries(${PROJECT_NAME}
-  Eigen3::Eigen
-  TBB::tbb
+  INTERFACE
+    Eigen3::Eigen
+    TBB::tbb
 )
 
 if(ENABLE_COVERAGE)
@@ -49,7 +48,7 @@ if(ENABLE_COVERAGE)
     message(FATAL_ERROR "ENABLE_COVERAGE requires GCC or Clang")
   endif()
 
-  target_compile_options(${PROJECT_NAME} PRIVATE --coverage -O0 -g)
+  target_compile_options(${PROJECT_NAME} INTERFACE --coverage -O0 -g)
   target_link_options(${PROJECT_NAME} INTERFACE --coverage)
 endif()
 

@@ -186,10 +186,9 @@ orientation, and degrees of freedom directly from the filter.
 
 ```text
 include/gm_phd.hpp        GM-PHD filter implementation
-include/cv_motion_model.hpp
 include/birth_model_base.hpp
 include/ospa.hpp          OSPA metric
-src/cv_motion_model.cpp   CV model implementation
+example/cv_motion_model.hpp constant-velocity example model (inline implementation)
 example/example.cpp       simulation and visualization
 tests/                    unit tests
 ```
@@ -203,7 +202,10 @@ and oneTBB accelerate the independent prediction and update operations.
 The filter uses named calibration parameters:
 
 ```cpp
-auto filter = mot::FilterFactory<mot::CvMotionModel, mot::BirthModelDummy>::CreateFilter(
+#include "cv_gm_phd.hpp"
+
+auto filter = mot::FilterFactory<gm_phd_example::CvMotionModel,
+                                 gm_phd_example::CvBirthModel>::CreateFilter(
     mot::FilterType::GM_PHD);
 filter->SetCalibrations(
     "pd", 0.9,
@@ -611,11 +613,10 @@ measurement update and measurement-conditioned birth hypotheses.
 ```text
 include/
   gm_phd.hpp              GM-PHD filter implementation
-  cv_motion_model.hpp     constant-velocity model
   birth_model_base.hpp    birth model interface
-src/
-  cv_motion_model.cpp     CV model implementation
 example/
+  cv_motion_model.hpp     constant-velocity example model and inline implementation
+  cv_gm_phd.hpp           CV motion and birth models for the GM-PHD example
   example.cpp             dynamic multi-object simulation and visualization
   moving_sensor_example.cpp moving-host simulation and global-frame plots
   ggiw_extended_objects_example.cpp multi-detection extended-object simulation
