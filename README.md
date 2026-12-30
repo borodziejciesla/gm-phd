@@ -54,24 +54,25 @@ enumerate an explicit measurement-to-track association at every scan.*
 The GM-PHD filter approximates the PHD intensity as a weighted mixture of
 Gaussian components:
 
-```text
-v(x) = sum_i w_i * N(x; m_i, P_i)
-```
+$$
+v(x) = \sum_{i=1}^{J} w_i\,\mathcal{N}(x; m_i, P_i)
+$$
 
-Here, `w_i` is the component weight, `m_i` is its state mean, and `P_i` is
+Here, $w_i$ is the component weight, $m_i$ is its state mean, and $P_i$ is
 its covariance. The sum of all component weights estimates the expected
 number of objects. Each scan therefore updates a parametric mixture rather
 than maintaining a separate estimate for every measurement association.
 
 This implementation uses a constant-velocity (CV) state:
 
-```text
-state:      [ x, vx, y, vy ]
-measurement:[ x, y ]
-```
+$$
+\mathbf{x} = [x, v_x, y, v_y]^\mathsf{T},
+\qquad
+\mathbf{z} = [x, y]^\mathsf{T}
+$$
 
-The four-dimensional state represents position and velocity in the `x` and
-`y` directions. Time-varying matrices are prepared for each prediction using
+The four-dimensional state represents position and velocity in the $x$ and
+$y$ directions. Time-varying matrices are prepared for each prediction using
 the time difference between scans.
 
 ### Prediction
@@ -79,13 +80,15 @@ the time difference between scans.
 The prediction step propagates every existing hypothesis from the previous
 scan:
 
-```text
-predicted_weight      = ps * weight
-predicted_state       = F * state
-predicted_covariance  = F * covariance * F^T + Q
-```
+$$
+\begin{aligned}
+w_{k|k-1} &= p_s\,w_{k-1}, \\
+\mathbf{m}_{k|k-1} &= F_k\,\mathbf{m}_{k-1}, \\
+P_{k|k-1} &= F_k\,P_{k-1}\,F_k^\mathsf{T} + Q_k
+\end{aligned}
+$$
 
-The survival probability is `ps`, `F` is the CV transition matrix, and `Q`
+The survival probability is $p_s$, $F_k$ is the CV transition matrix, and $Q_k$
 models process uncertainty. Existing components lose weight according to the
 survival probability, while their state means and covariances are propagated
 forward.
@@ -93,9 +96,9 @@ forward.
 Birth hypotheses are handled separately. In the example, a birth hypothesis
 is created from every measurement:
 
-- the measured `x` and `y` initialize the position;
-- velocity components are initialized with covariance `1/3`;
-- the birth weight is only `0.001`.
+- the measured $x$ and $y$ initialize the position;
+- velocity components are initialized with covariance $\frac{1}{3}$;
+- the birth weight is only $0.001$.
 
 The low birth weight limits the influence of isolated clutter measurements.
 The birth model is part of the implementation interface and can be replaced
@@ -105,28 +108,33 @@ by a model that generates births independently or over a predefined region.
 
 The missed-detection term is first applied to all predicted hypotheses:
 
-```text
-weight = (1 - pd) * predicted_weight
-```
+$$
+w_{i,k|k-1}^{\text{miss}} = (1-p_d)\,w_{i,k|k-1}
+$$
 
 For every measurement, the filter then calculates a measurement-updated
 Gaussian component using a Kalman gain:
 
-```text
-weight = pd * predicted_weight * likelihood(z)
-weight /= sum_weight + kappa
-```
+$$
+\begin{aligned}
+\widetilde{w}_{i,k}(z) &=
+    p_d\,w_{i,k|k-1}\,\ell_{i,k}(z), \\
+w_{i,k}(z) &=
+    \frac{\widetilde{w}_{i,k}(z)}
+         {\sum_j \widetilde{w}_{j,k}(z) + \kappa}
+\end{aligned}
+$$
 
 Here:
 
-- `pd` is the probability of detection;
-- `kappa` is the clutter intensity;
-- `likelihood(z)` is the Gaussian probability density of the measurement
-  given a predicted hypothesis.
+- $p_d$ is the probability of detection;
+- $\kappa$ is the clutter intensity; and
+- $\ell_{i,k}(z)$ is the Gaussian probability density of measurement $z$
+  given predicted hypothesis $i$.
 
 The measurement update changes the component weight, mean, and covariance.
 As a computational guard, this implementation skips measurement updates when
-the two-dimensional position difference exceeds 5 m.
+the two-dimensional position difference exceeds $5\,\mathrm{m}$.
 
 ### Pruning and extraction
 
@@ -160,13 +168,13 @@ a possible group of measurements from one target. This lets the update handle
 clusters rather than assuming one measurement per target. In this repository,
 `GgiwPhd` uses the distance partitioner (`max_distance`) to group neighboring
 measurements, stacks each cell for a Gaussian state update, and weights the
-result using the shared `gamma` measurement-rate parameter, detection
-probability, and clutter intensity.
+result using the shared measurement-rate parameter $\gamma$ (calibration
+`gamma`), detection probability, and clutter intensity.
 
 **Implementation scope:** this is a partial GGIW implementation. Each
 hypothesis stores its Gaussian kinematic state and inverse-Wishart extent
 parameters; the extent is updated from the measurement-cell scatter, with
-measurement noise removed. The measurement rate `gamma` remains shared across
+measurement noise removed. The measurement rate $\gamma$ remains shared across
 hypotheses, and the extent update is an approximation for the example's
 perimeter-sampled rectangles rather than a complete random-matrix GGIW
 derivation. Extracted GGIW objects expose extent covariance, length, width,
@@ -253,14 +261,14 @@ The visualization example generates 100 scans with a 0.1 s interval. Objects
 follow constant-turn-rate trajectories, but the filter uses a constant-
 velocity model. Each scan contains noisy target detections and an average of
 eight uniformly distributed clutter measurements in
-`[-20, 20] x [-20, 20]`.
+$[-20,20]\times[-20,20]$.
 
 The example uses:
 
-- detection probability `pd = 1.0`, because no missed target detections are
+- detection probability $p_d=1.0$, because no missed target detections are
   generated;
-- measurement noise covariance `0.09 I`;
-- filter observation covariance `0.36 I`;
+- measurement noise covariance $0.09I$;
+- filter observation covariance $0.36I$;
 - a fixed random seed for reproducibility.
 
 The intentionally larger observation covariance produces smoother tracks at
@@ -274,25 +282,36 @@ The **Optimal Subpattern Assignment (OSPA)** metric compares an estimated
 set with the ground-truth set at each scan. It first optimizes the assignment
 between matching sets and then includes cardinality differences.
 
-For cutoff `c` and order `p`, OSPA is:
+For cutoff $c$ and order $p$, OSPA is:
 
-```text
-OSPA_p(X,Y;c) =
-  ((1/n) * [sum(localization distances^p) +
-            c^p * (n - m)])^(1/p)
-```
+$$
+\operatorname{OSPA}^{(c)}_p(X,Y)
+=
+\left[
+\frac{1}{n}
+\left(
+\min_{\pi\in\Pi_n}
+\sum_{i=1}^{m}
+\min\!\left(c, d(x_i,y_{\pi(i)})\right)^p
++ c^p(n-m)
+\right)
+\right]^{1/p}
+$$
 
-Here, `n` is the larger cardinality, `m` is the number of matched objects,
-and each individual localization distance is capped at `c`.
+Here, $n=\max(|X|,|Y|)$ is the larger cardinality, $m=\min(|X|,|Y|)$ is
+the number of matched objects. Without loss of generality, take
+$|X|=m\le n=|Y|$; $\Pi_n$ is the set of permutations of
+$\{1,\ldots,n\}$, and each localization distance $d(x_i,y_{\pi(i)})$ is
+capped at $c$.
 
 - **Localization error:** lower is better for matched objects.
 - **Cardinality error:** missing or extra objects contribute a cutoff penalty.
-- **Order `p`:** with `p = 2`, larger errors have more influence than small
+- **Order $p$:** with $p=2$, larger errors have more influence than small
   errors.
 - **Interpretation:** zero means perfect position and cardinality agreement;
   a higher value indicates position or count error.
 
-The example uses `c = 10 m` and `p = 2` for each scan and reports the mean
+The example uses $c=10\,\mathrm{m}$ and $p=2$ for each scan and reports the mean
 OSPA over the complete run.
 
 ### Parameter tuning
@@ -309,11 +328,11 @@ The coordinate search tunes:
 - merging threshold;
 - extraction threshold.
 
-`pd` remains fixed at `1.0` because the simulator does not generate missed
+$p_d$ remains fixed at $1.0$ because the simulator does not generate missed
 target detections. This setup is a small reproducible example, not a held-out
 validation or a general performance guarantee.
 
-The initial mean OSPA was `1.18882 m`. Coordinate search selected:
+The initial mean OSPA was $1.18882\,\mathrm{m}$. Coordinate search selected:
 
 | Parameter | Value |
 |---|---:|
@@ -326,8 +345,8 @@ The initial mean OSPA was `1.18882 m`. Coordinate search selected:
 
 The selected configuration achieved:
 
-- mean OSPA `0.999403 m` across the 50 tuning runs;
-- mean OSPA `1.02158 m` on the first run used for plotting.
+- mean OSPA $0.999403\,\mathrm{m}$ across the 50 tuning runs;
+- mean OSPA $1.02158\,\mathrm{m}$ on the first run used for plotting.
 
 ### Results plots
 
@@ -422,13 +441,13 @@ The GGIW-PHD example simulates 25 s (250 scans at 0.1 s), with six scheduled
 objects and two to six active at a time. It uses a fixed random seed to tune
 the filter on the first 100 scans, then plots the full run. Each active object
 is a rectangle whose long axis follows its velocity vector and generates eight
-detections sampled uniformly along its perimeter per scan, with `0.4 m`
+detections sampled uniformly along its perimeter per scan, with $0.4\,\mathrm{m}$
 Gaussian sensor noise. The trajectories are spaced so active object shapes
 remain separate. A coordinate search selects `ps`, `kappa`, `gamma`,
 `max_distance`, and the pruning, merging, and extraction thresholds by
-minimizing mean OSPA (`c = 10 m`, `p = 2`) on that tuning window. The scene
+minimizing mean OSPA ($c=10\,\mathrm{m}$, $p=2$) on that tuning window. The scene
 also adds Poisson-distributed clutter with mean 8 detections per scan uniformly
-distributed in a 50 m x 50 m area.
+distributed in a $50\,\mathrm{m}\times50\,\mathrm{m}$ area.
 
 The filter returns each extracted object's extent covariance, length, width,
 orientation, and inverse-Wishart degrees of freedom. The extent covariance is
@@ -535,7 +554,7 @@ It simulates six scheduled moving objects over 25 seconds. The long-lived
 tracks cover tens of metres and cross at two separate locations and times;
 other objects enter and leave during the run, so two to six are active at a
 time. Each active rectangle is aligned to its object's velocity and produces
-eight perimeter-sampled measurements per scan, with `0.4 m` Gaussian sensor
+eight perimeter-sampled measurements per scan, with $0.4\,\mathrm{m}$ Gaussian sensor
 noise. Active rectangles are kept spatially separate. It prints extracted
 object estimates and saves seven plots plus an animated GIF to `fig/ggiw/`.
 The plots and GIF include the per-scan extent estimates. The GIF shows the
