@@ -26,7 +26,8 @@ class DistancePartitioner : public PartitionerBase<MeasurementSize> {
    * @param max_distance - The maximum distance threshold for grouping hypotheses.
    */
   DistancePartitioner() : PartitionerBase<MeasurementSize>() {
-    this->calibrations_["max_distance"] = std::ref(max_distance_);
+    this->RegisterCalibration("max_distance", this->max_distance_, 0.0,
+                              std::numeric_limits<double>::max());
   }
 
   /**
@@ -73,7 +74,7 @@ class DistancePartitioner : public PartitionerBase<MeasurementSize> {
     cell_id_ = 1u;
   }
 
-  double max_distance_;    ///< [N/A] The maximum distance threshold for grouping hypotheses.
+  double max_distance_ = 2.0;  ///< [N/A] The maximum distance threshold for grouping hypotheses.
   uint32_t cell_id_ = 1u;  ///< [N/A] The current cell ID used for partitioning hypotheses based on
                            ///< their spatial distance.
   std::vector<uint32_t>

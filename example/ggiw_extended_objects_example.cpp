@@ -386,7 +386,7 @@ FilterParameters TuneParameters(const std::vector<Simulation>& simulations) {
   tune_parameter("ps", &FilterParameters::ps, {0.9, 0.99});
   tune_parameter("kappa", &FilterParameters::kappa, {0.002, 0.01});
   tune_parameter("gamma", &FilterParameters::gamma, {1.0, 10.0});
-  tune_parameter("max_distance", &FilterParameters::max_distance, {3.0, 4.0});
+  tune_parameter("max_distance", &FilterParameters::max_distance, {1.0, 2.0});
   tune_parameter("truncation_threshold", &FilterParameters::truncation_threshold, {1.0e-5, 1.0e-3});
   tune_parameter("merging_threshold", &FilterParameters::merging_threshold, {4.0, 8.0});
   tune_parameter("extraction_threshold", &FilterParameters::extraction_threshold,

@@ -1,4 +1,4 @@
-#include "distnce_partitioner.hpp"
+#include "distance_partitioner.hpp"
 
 #include "gtest/gtest.h"
 
@@ -39,11 +39,10 @@ TEST(DistancePartitionerTests, ProducesMultipleIndependentClusters) {
   ASSERT_TRUE(partitioner.SetCalibrations("max_distance", 1.0).has_value());
 
   const std::vector<TestMeasurement> measurements = {
-      MakeMeasurement(0.0, 0.0),  MakeMeasurement(0.5, 0.0), MakeMeasurement(10.0, 0.0),
+      MakeMeasurement(0.0, 0.0), MakeMeasurement(0.5, 0.0), MakeMeasurement(10.0, 0.0),
       MakeMeasurement(10.5, 0.0), MakeMeasurement(20.0, 0.0)};
 
-  EXPECT_EQ(partitioner.Partition(measurements),
-            (std::vector<uint32_t>{1u, 1u, 2u, 2u, 3u}));
+  EXPECT_EQ(partitioner.Partition(measurements), (std::vector<uint32_t>{1u, 1u, 2u, 2u, 3u}));
 }
 
 TEST(DistancePartitionerTests, RecalculatesPartitionsForEachInput) {
@@ -51,12 +50,12 @@ TEST(DistancePartitionerTests, RecalculatesPartitionsForEachInput) {
   ASSERT_TRUE(partitioner.SetCalibrations("max_distance", 1.0).has_value());
 
   const std::vector<TestMeasurement> nearby_measurements = {MakeMeasurement(0.0, 0.0),
-                                                             MakeMeasurement(0.5, 0.0)};
+                                                            MakeMeasurement(0.5, 0.0)};
   const auto nearby_partitions = partitioner.Partition(nearby_measurements);
   EXPECT_EQ(nearby_partitions, (std::vector<uint32_t>{1u, 1u}));
 
   const std::vector<TestMeasurement> distant_measurements = {MakeMeasurement(0.0, 0.0),
-                                                              MakeMeasurement(5.0, 0.0)};
+                                                             MakeMeasurement(5.0, 0.0)};
   EXPECT_EQ(partitioner.Partition(distant_measurements), (std::vector<uint32_t>{1u, 2u}));
 }
 
@@ -76,6 +75,5 @@ TEST(DistancePartitionerTests, HandlesEmptyAndSingleMeasurementInputs) {
   ASSERT_TRUE(partitioner.SetCalibrations("max_distance", 1.0).has_value());
 
   EXPECT_TRUE(partitioner.Partition({}).empty());
-  EXPECT_EQ(partitioner.Partition({MakeMeasurement(2.0, 3.0)}),
-            (std::vector<uint32_t>{1u}));
+  EXPECT_EQ(partitioner.Partition({MakeMeasurement(2.0, 3.0)}), (std::vector<uint32_t>{1u}));
 }

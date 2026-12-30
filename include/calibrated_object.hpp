@@ -4,11 +4,14 @@
 #include <any>
 #include <concepts>
 #include <expected>
+#include <functional>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 namespace mot {
@@ -21,13 +24,29 @@ template <typename T>
 concept ValueType =
     !std::is_reference_v<T> && !std::is_pointer_v<T> && !is_reference_wrapper<T>::value;
 
+template <typename T>
+struct Calibration {
+  std::reference_wrapper<T> value;
+  std::optional<T> min;
+  std::optional<T> max;
+
+  bool IsInRange(const T& candidate) const {
+    if constexpr (std::totally_ordered<T>) {
+      // Negated form also rejects NaN when a limit is set
+      if (min && !(candidate >= *min)) return false;
+      if (max && !(candidate <= *max)) return false;
+    }
+    return true;
+  }
+};
+
 class CalibratedObject {
  public:
   CalibratedObject(void) = default;
-  CalibratedObject(const CalibratedObject&) = default;
-  CalibratedObject& operator=(const CalibratedObject&) = default;
-  CalibratedObject(CalibratedObject&&) = default;
-  CalibratedObject& operator=(CalibratedObject&&) = default;
+  CalibratedObject(const CalibratedObject&) = delete;
+  CalibratedObject& operator=(const CalibratedObject&) = delete;
+  CalibratedObject(CalibratedObject&&) = delete;
+  CalibratedObject& operator=(CalibratedObject&&) = delete;
   virtual ~CalibratedObject(void) = default;
 
   template <typename... Args>
@@ -39,69 +58,97 @@ class CalibratedObject {
     }
 
     return SetCalibrationsImpl(std::make_index_sequence<sizeof...(Args) / 2>{},
-                               std::forward<Args>(args)...);
+                               std::forward_as_tuple(std::forward<Args>(args)...));
   }
 
   template <typename T>
   std::expected<T, std::string> GetCalibration(const std::string& name) const {
-    if (!calibrations_.contains(name)) {
+    const auto it = calibrations_.find(name);
+    if (it == calibrations_.end()) {
       return std::unexpected("Invalid calibration name: " + name);
     }
 
-    try {
-      auto ref = std::any_cast<std::reference_wrapper<T>>(calibrations_.at(name));
-      return ref.get();
-    } catch (const std::bad_any_cast&) {
+    const auto* entry = std::any_cast<Calibration<T>>(&it->second);
+    if (!entry) {
       return std::unexpected("Type mismatch for calibration: " + name);
     }
-  }
-
- private:
-  template <size_t... Is, typename... Args>
-  std::expected<void, std::string> SetCalibrationsImpl(std::index_sequence<Is...>, Args&&... args) {
-    auto tup = std::forward_as_tuple(std::forward<Args>(args)...);
-    std::expected<void, std::string> result{};
-
-    auto process_pair = [&](auto&& name, auto&& value) -> std::expected<void, std::string> {
-      if (!result) {
-        return result;
-      }
-
-      using NameT = std::decay_t<decltype(name)>;
-      using ValueT = std::decay_t<decltype(value)>;
-
-      static_assert(std::convertible_to<NameT, std::string_view>,
-                    "Name argument must be convertible to std::string_view");
-      static_assert(ValueType<ValueT>, "Value argument must satisfy ValueType concept");
-
-      const auto key = std::string(std::string_view{name});
-      if (!calibrations_.contains(key)) {
-        return std::unexpected("Invalid calibration name: " + key);
-      }
-
-      try {
-        auto ref = std::any_cast<std::reference_wrapper<ValueT>>(calibrations_[key]);
-        ref.get() = static_cast<ValueT>(value);
-      } catch (const std::bad_any_cast&) {
-        return std::unexpected("Type mismatch for calibration: " + key);
-      }
-
-      return {};
-    };
-
-    (void)std::initializer_list<int>{
-        (result = process_pair(std::get<2 * Is>(tup), std::get<2 * Is + 1>(tup)), 0)...};
-
-    return result;
+    return entry->value.get();
   }
 
  protected:
+  // Without limits
+  template <ValueType T>
+  void RegisterCalibration(const std::string& name, T& member) {
+    calibrations_.insert_or_assign(name, Calibration<T>{member, std::nullopt, std::nullopt});
+  }
+
+  // With limits; pass std::nullopt for a one-sided range
+  template <ValueType T>
+    requires std::totally_ordered<T>
+  void RegisterCalibration(const std::string& name, T& member,
+                           std::optional<std::type_identity_t<T>> min,
+                           std::optional<std::type_identity_t<T>> max) {
+    Calibration<T> entry{member, std::move(min), std::move(max)};
+
+    if (entry.min && entry.max && !(*entry.min <= *entry.max)) {
+      throw std::invalid_argument("min > max for calibration: " + name);
+    }
+    if (!entry.IsInRange(member)) {
+      throw std::invalid_argument("Default value out of range for calibration: " + name);
+    }
+    calibrations_.insert_or_assign(name, std::move(entry));
+  }
+
   void FinishInitialization(void) { initialization_finished_ = true; }
   bool CalibrationInitialized(void) const { return initialization_finished_; }
   void ResetCalibrations(void) { initialization_finished_ = false; }
 
-  // Map to store calibration parameters, where the key is the parameter name and the value is a
-  // pointer to the parameter value wrapped in std::any
+ private:
+  template <size_t... Is, typename Tuple>
+  std::expected<void, std::string> SetCalibrationsImpl(std::index_sequence<Is...>,
+                                                       const Tuple& args) {
+    std::expected<void, std::string> result{};
+
+    // 1. Validate everything (stops at the first error)
+    static_cast<void>(
+        ((result = Validate(std::get<2 * Is>(args), std::get<2 * Is + 1>(args))).has_value() &&
+         ...));
+    if (!result) {
+      return result;
+    }
+
+    // 2. Apply only if all pairs are valid
+    (Apply(std::get<2 * Is>(args), std::get<2 * Is + 1>(args)), ...);
+    return result;
+  }
+
+  template <typename V>
+  std::expected<void, std::string> Validate(std::string_view name, const V& value) const {
+    using T = std::decay_t<V>;
+    static_assert(ValueType<T>, "Value argument must satisfy ValueType concept");
+
+    const std::string key{name};
+    const auto it = calibrations_.find(key);
+    if (it == calibrations_.end()) {
+      return std::unexpected("Invalid calibration name: " + key);
+    }
+
+    const auto* entry = std::any_cast<Calibration<T>>(&it->second);
+    if (!entry) {
+      return std::unexpected("Type mismatch for calibration: " + key);
+    }
+    if (!entry->IsInRange(value)) {
+      return std::unexpected("Value out of range for calibration: " + key);
+    }
+    return {};
+  }
+
+  template <typename V>
+  void Apply(std::string_view name, const V& value) {
+    auto& any = calibrations_.at(std::string{name});
+    std::any_cast<Calibration<std::decay_t<V>>>(&any)->value.get() = value;
+  }
+
   std::map<std::string, std::any> calibrations_{};
   bool initialization_finished_ = false;
 };

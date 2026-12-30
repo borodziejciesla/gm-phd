@@ -54,12 +54,15 @@ class GmPhd : public Phd<MotionModel, BirthModelType> {
    * @brief Construct a new Gm Phd object
    */
   GmPhd() : Base() {
-    this->calibrations_["pd"] = std::ref(this->pd_);
-    this->calibrations_["ps"] = std::ref(this->ps_);
-    this->calibrations_["kappa"] = std::ref(this->kappa_);
-    this->calibrations_["truncation_threshold"] = std::ref(this->truncation_threshold_);
-    this->calibrations_["merging_threshold"] = std::ref(this->merging_threshold_);
-    this->calibrations_["extraction_threshold"] = std::ref(this->extraction_threshold_);
+    this->RegisterCalibration("pd", this->pd_, 0.0, 1.0);
+    this->RegisterCalibration("ps", this->ps_, 0.0, 1.0);
+    this->RegisterCalibration("kappa", this->kappa_, 0.0, std::numeric_limits<double>::max());
+    this->RegisterCalibration("truncation_threshold", this->truncation_threshold_, 0.0,
+                              std::numeric_limits<double>::max());
+    this->RegisterCalibration("merging_threshold", this->merging_threshold_, 0.0,
+                              std::numeric_limits<double>::max());
+    this->RegisterCalibration("extraction_threshold", this->extraction_threshold_, 0.0,
+                              std::numeric_limits<double>::max());
   }
 
   GmPhd(const GmPhd&) = delete;
