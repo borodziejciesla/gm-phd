@@ -13,6 +13,7 @@
 #include <ranges>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include <Eigen/Eigenvalues>
@@ -86,10 +87,23 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     this->partitioners_.back()->SetCalibrations("max_distance", this->max_distance_);
   }
 
-  GgiwPhd(const GgiwPhd&) = delete;
-  GgiwPhd(GgiwPhd&&) = delete;
-  GgiwPhd& operator=(const GgiwPhd&) = delete;
-  GgiwPhd& operator=(GgiwPhd&&) = delete;
+  /** @brief Copy construction is disabled. @param other Filter that would be copied. */
+  GgiwPhd(const GgiwPhd& other) = delete;
+  /** @brief Move construction is disabled. @param other Filter that would be moved. */
+  GgiwPhd(GgiwPhd&& other) = delete;
+  /**
+   * @brief Copy assignment is disabled.
+   * @param other Filter that would be copied.
+   * @return Reference to this filter.
+   */
+  GgiwPhd& operator=(const GgiwPhd& other) = delete;
+  /**
+   * @brief Move assignment is disabled.
+   * @param other Filter that would be moved.
+   * @return Reference to this filter.
+   */
+  GgiwPhd& operator=(GgiwPhd&& other) = delete;
+  /** @brief Destroy the filter. */
   virtual ~GgiwPhd(void) = default;
 
  protected:
@@ -98,8 +112,9 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
    *
    * The measurement update step consists of updating the weights, states and covariances of
    * existing hypotheses based on the predicted values and the probability of detection. The updated
-   * hypotheses are stored in the working list of hypotheses, which will be used for the measurement
-   * update step.
+   * hypotheses are appended to the working list of hypotheses.
+   *
+   * @param measurements Measurements to apply to the working hypotheses.
    */
   void MakeMeasurementUpdate(const std::vector<Measurement>& measurements) {
     InitializeExtents();
@@ -108,161 +123,17 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
       return;
     }
 
-    std::vector<PhdHypothesis> measurement_hypotheses;
-    for (const auto& partition : partition_indices_) {
-      if (partition.empty()) {
-        continue;
-      }
-
-      const uint32_t partition_count =
-          *std::max_element(partition.begin(), partition.end());
-      for (uint32_t cell = 1u; cell <= partition_count; ++cell) {
-        std::vector<size_t> cell_indices;
-        cell_indices.reserve(measurements.size());
-        for (size_t i = 0u; i < partition.size(); ++i) {
-          if (partition[i] == cell) {
-            cell_indices.push_back(i);
-          }
-        }
-        if (cell_indices.empty()) {
-          continue;
-        }
-
-        const auto extent_update =
-            MakeExtentMeasurementUpdate(measurements, cell_indices);
-        std::vector<PhdHypothesis> cell_hypotheses;
-        cell_hypotheses.reserve(this->working_hypotheses_.size());
-        double detection_sum = 0.0;
-
-        for (auto& hypothesis : this->working_hypotheses_) {
-          const auto stacked =
-              MakeStackedMeasurement(measurements, cell_indices, hypothesis);
-          if (!stacked.has_value()) {
-            continue;
-          }
-
-          const auto& [stacked_measurement, stacked_mean, stacked_innovation,
-                       stacked_measurement_noise] = *stacked;
-          const double likelihood =
-              NormPdfDynamic(stacked_measurement, stacked_mean, stacked_innovation);
-          if (!(likelihood > 0.0) || !std::isfinite(likelihood)) {
-            continue;
-          }
-
-          if (!(gamma_ > 0.0) || !std::isfinite(gamma_)) {
-            continue;
-          }
-          const double log_gamma_factor =
-              static_cast<double>(cell_indices.size()) * std::log(gamma_) - gamma_;
-          if (!std::isfinite(log_gamma_factor)) {
-            continue;
-          }
-          const double gamma_factor = std::exp(log_gamma_factor);
-          if (!(gamma_factor > 0.0) || !std::isfinite(gamma_factor)) {
-            continue;
-          }
-
-          if (!(this->kappa_ > 0.0) || !std::isfinite(this->kappa_)) {
-            continue;
-          }
-          const double log_clutter_factor =
-              static_cast<double>(cell_indices.size()) * std::log(this->kappa_);
-          if (!std::isfinite(log_clutter_factor)) {
-            continue;
-          }
-          const double clutter_factor = std::exp(log_clutter_factor);
-          if (!(clutter_factor > 0.0) || !std::isfinite(clutter_factor)) {
-            continue;
-          }
-
-          Eigen::MatrixXd observation =
-              Eigen::MatrixXd::Zero(
-                  static_cast<Eigen::Index>(
-                      MotionModel::measurement_size * cell_indices.size()),
-                  MotionModel::state_size);
-          for (size_t i = 0u; i < cell_indices.size(); ++i) {
-            const auto& H = MotionModel::GetObservationMatrix();
-            observation.block(
-                static_cast<Eigen::Index>(i * MotionModel::measurement_size),
-                0, MotionModel::measurement_size, MotionModel::state_size) = H;
-          }
-
-          Eigen::LDLT<Eigen::MatrixXd> innovation_ldlt(stacked_innovation);
-          if (innovation_ldlt.info() != Eigen::Success ||
-              !innovation_ldlt.isPositive() ||
-              !stacked_innovation.allFinite()) {
-            continue;
-          }
-          Eigen::MatrixXd innovation_inverse =
-              innovation_ldlt.solve(
-                  Eigen::MatrixXd::Identity(stacked_innovation.rows(),
-                                            stacked_innovation.cols()));
-          if (!innovation_inverse.allFinite()) {
-            continue;
-          }
-
-          const Eigen::MatrixXd gain =
-              hypothesis.predicted_covariance * observation.transpose() *
-              innovation_inverse;
-          if (!gain.allFinite()) {
-            continue;
-          }
-
-          const double phi = likelihood / clutter_factor;
-          if (!std::isfinite(phi)) {
-            continue;
-          }
-          const double detection_term =
-              gamma_factor * this->pd_ * phi * hypothesis.predicted_weight;
-          if (!(detection_term > 0.0) || !std::isfinite(detection_term)) {
-            continue;
-          }
-
-          PhdHypothesis updated_hypothesis = hypothesis;
-          updated_hypothesis.weight = detection_term;
-          updated_hypothesis.state =
-              hypothesis.predicted_state +
-              gain * (stacked_measurement - stacked_mean);
-
-          const Eigen::MatrixXd residual_projection =
-              Eigen::MatrixXd::Identity(MotionModel::state_size,
-                                        MotionModel::state_size) -
-              gain * observation;
-          updated_hypothesis.covariance =
-              residual_projection * hypothesis.predicted_covariance *
-                  residual_projection.transpose() +
-              gain * stacked_measurement_noise * gain.transpose();
-          if (!updated_hypothesis.state.allFinite() ||
-              !updated_hypothesis.covariance.allFinite()) {
-            continue;
-          }
-          if (extent_update.has_value()) {
-            ApplyExtentUpdate(updated_hypothesis, *extent_update);
-          }
-          detection_sum += detection_term;
-          cell_hypotheses.push_back(updated_hypothesis);
-        }
-
-        const double d_w =
-            detection_sum + (cell_indices.size() == 1u ? 1.0 : 0.0);
-        if (!(d_w > 0.0) || !std::isfinite(d_w)) {
-          continue;
-        }
-
-        for (auto& updated_hypothesis : cell_hypotheses) {
-          updated_hypothesis.weight /= d_w;
-        }
-        measurement_hypotheses.insert(measurement_hypotheses.end(),
-                                      cell_hypotheses.begin(),
-                                      cell_hypotheses.end());
-      }
-    }
-
+    auto measurement_hypotheses = MakeMeasurementHypotheses(measurements);
     this->working_hypotheses_.insert(this->working_hypotheses_.end(),
                                      measurement_hypotheses.begin(),
                                      measurement_hypotheses.end());
   }
 
+  /**
+   * @brief Merge the extent states of hypotheses into the merged hypothesis.
+   * @param[out] merged_hypothesis Hypothesis whose extent state is updated.
+   * @param[in] hypotheses Hypotheses contributing to the merged extent.
+   */
   void MergeAdditionalHypothesisState(
       PhdHypothesis& merged_hypothesis,
       const std::vector<PhdHypothesis>& hypotheses) override {
@@ -296,6 +167,11 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
         mean_extent * (degrees_of_freedom - dimension - 1.0), degrees_of_freedom};
   }
 
+  /**
+   * @brief Populate an object's extent from its hypothesis when valid.
+   * @param[out] object Object whose extent state is populated.
+   * @param[in] hypothesis Hypothesis providing the extent estimate.
+   */
   void PopulateAdditionalObjectState(Object& object,
                                      const PhdHypothesis& hypothesis) const override {
     if constexpr (MotionModel::measurement_size == 2u) {
@@ -350,6 +226,11 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     }
   }
 
+  /**
+   * @brief Rotate the extent state stored in a hypothesis.
+   * @param[in,out] hypothesis Hypothesis whose extent is transformed.
+   * @param[in] yaw Rotation angle in radians.
+   */
   void TransformAdditionalHypothesisState(PhdHypothesis& hypothesis,
                                           const double yaw) override {
     if constexpr (MotionModel::measurement_size == 2u) {
@@ -365,6 +246,11 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     }
   }
 
+  /**
+   * @brief Rotate an object's extent covariance and orientation.
+   * @param[in,out] object Object whose extent is transformed.
+   * @param[in] yaw Rotation angle in radians.
+   */
   void TransformAdditionalObjectState(Object& object, const double yaw) override {
     if (!object.extent.has_value()) {
       return;
@@ -386,6 +272,259 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     double measurement_count;
   };
 
+  /**
+   * @brief Build measurement hypotheses for every non-empty partition cell.
+   * @param measurements Measurements grouped by the current partitioning.
+   * @return The updated hypotheses generated from all non-empty cells.
+   */
+  std::vector<PhdHypothesis> MakeMeasurementHypotheses(
+      const std::vector<Measurement>& measurements) {
+    std::vector<PhdHypothesis> measurement_hypotheses;
+    for (const auto& partition : partition_indices_) {
+      if (partition.empty()) {
+        continue;
+      }
+
+      const uint32_t partition_count =
+          *std::max_element(partition.begin(), partition.end());
+      for (uint32_t cell = 1u; cell <= partition_count; ++cell) {
+        const auto cell_indices = GetCellIndices(partition, cell);
+        if (cell_indices.empty()) {
+          continue;
+        }
+
+        auto cell_hypotheses =
+            MakeCellMeasurementHypotheses(measurements, cell_indices);
+        measurement_hypotheses.insert(measurement_hypotheses.end(),
+                                      cell_hypotheses.begin(), cell_hypotheses.end());
+      }
+    }
+    return measurement_hypotheses;
+  }
+
+  /**
+   * @brief Return the measurement indices assigned to a partition cell.
+   * @param partition Cell identifier for each measurement.
+   * @param cell Cell identifier whose measurements are selected.
+   * @return Indices of measurements assigned to @p cell.
+   */
+  static std::vector<size_t> GetCellIndices(
+      const std::vector<uint32_t>& partition, const uint32_t cell) {
+    std::vector<size_t> cell_indices;
+    cell_indices.reserve(partition.size());
+    for (size_t i = 0u; i < partition.size(); ++i) {
+      if (partition[i] == cell) {
+        cell_indices.push_back(i);
+      }
+    }
+    return cell_indices;
+  }
+
+  /**
+   * @brief Update and normalize the hypotheses associated with one cell.
+   * @param measurements Measurements used to update the hypotheses.
+   * @param cell_indices Indices of measurements belonging to this cell.
+   * @return Updated hypotheses normalized by the cell's detection weight.
+   */
+  std::vector<PhdHypothesis> MakeCellMeasurementHypotheses(
+      const std::vector<Measurement>& measurements,
+      const std::vector<size_t>& cell_indices) {
+    const auto extent_update =
+        MakeExtentMeasurementUpdate(measurements, cell_indices);
+    std::vector<PhdHypothesis> cell_hypotheses;
+    cell_hypotheses.reserve(this->working_hypotheses_.size());
+    double detection_sum = 0.0;
+
+    for (const auto& hypothesis : this->working_hypotheses_) {
+      auto updated_hypothesis = MakeHypothesisMeasurementUpdate(
+          measurements, cell_indices, hypothesis, extent_update);
+      if (!updated_hypothesis.has_value()) {
+        continue;
+      }
+      detection_sum += updated_hypothesis->weight;
+      cell_hypotheses.push_back(std::move(*updated_hypothesis));
+    }
+
+    const double d_w =
+        detection_sum + (cell_indices.size() == 1u ? 1.0 : 0.0);
+    if (!(d_w > 0.0) || !std::isfinite(d_w)) {
+      return {};
+    }
+
+    for (auto& hypothesis : cell_hypotheses) {
+      hypothesis.weight /= d_w;
+    }
+    return cell_hypotheses;
+  }
+
+  /**
+   * @brief Apply one cell's measurements to a hypothesis; reject invalid updates.
+   * @param measurements Measurements used to update the hypothesis.
+   * @param cell_indices Indices of measurements belonging to this cell.
+   * @param hypothesis Predicted hypothesis to update.
+   * @param extent_update Optional extent statistics for this cell.
+   * @return The updated hypothesis, or no value if the update is invalid.
+   */
+  std::optional<PhdHypothesis> MakeHypothesisMeasurementUpdate(
+      const std::vector<Measurement>& measurements,
+      const std::vector<size_t>& cell_indices,
+      const PhdHypothesis& hypothesis,
+      const std::optional<ExtentMeasurementUpdate>& extent_update) const {
+    const auto stacked =
+        MakeStackedMeasurement(measurements, cell_indices, hypothesis);
+    if (!stacked.has_value()) {
+      return std::nullopt;
+    }
+
+    const auto& [stacked_measurement, stacked_mean, stacked_innovation,
+                 stacked_measurement_noise] = *stacked;
+    const double likelihood =
+        NormPdfDynamic(stacked_measurement, stacked_mean, stacked_innovation);
+    if (!(likelihood > 0.0) || !std::isfinite(likelihood)) {
+      return std::nullopt;
+    }
+
+    const auto detection_term =
+        MakeDetectionTerm(likelihood, cell_indices.size(), hypothesis.predicted_weight);
+    if (!detection_term.has_value()) {
+      return std::nullopt;
+    }
+
+    const Eigen::MatrixXd observation =
+        MakeStackedObservation(cell_indices.size());
+    const auto gain = MakeKalmanGain(hypothesis, stacked_innovation, observation);
+    if (!gain.has_value()) {
+      return std::nullopt;
+    }
+
+    PhdHypothesis updated_hypothesis = hypothesis;
+    updated_hypothesis.weight = *detection_term;
+    updated_hypothesis.state =
+        hypothesis.predicted_state +
+        *gain * (stacked_measurement - stacked_mean);
+
+    const Eigen::MatrixXd residual_projection =
+        Eigen::MatrixXd::Identity(MotionModel::state_size,
+                                  MotionModel::state_size) -
+        *gain * observation;
+    updated_hypothesis.covariance =
+        residual_projection * hypothesis.predicted_covariance *
+            residual_projection.transpose() +
+        *gain * stacked_measurement_noise * gain->transpose();
+    if (!updated_hypothesis.state.allFinite() ||
+        !updated_hypothesis.covariance.allFinite()) {
+      return std::nullopt;
+    }
+    if (extent_update.has_value()) {
+      ApplyExtentUpdate(updated_hypothesis, *extent_update);
+    }
+    return updated_hypothesis;
+  }
+
+  /**
+   * @brief Compute the measurement detection weight including clutter correction.
+   * @param likelihood Likelihood of the stacked measurements.
+   * @param measurement_count Number of measurements in the cell.
+   * @param predicted_weight Predicted weight of the hypothesis.
+   * @return The finite positive detection weight, or no value if invalid.
+   */
+  std::optional<double> MakeDetectionTerm(const double likelihood,
+                                         const size_t measurement_count,
+                                         const double predicted_weight) const {
+    if (!(gamma_ > 0.0) || !std::isfinite(gamma_)) {
+      return std::nullopt;
+    }
+    const double log_gamma_factor =
+        static_cast<double>(measurement_count) * std::log(gamma_) - gamma_;
+    if (!std::isfinite(log_gamma_factor)) {
+      return std::nullopt;
+    }
+    const double gamma_factor = std::exp(log_gamma_factor);
+    if (!(gamma_factor > 0.0) || !std::isfinite(gamma_factor)) {
+      return std::nullopt;
+    }
+
+    if (!(this->kappa_ > 0.0) || !std::isfinite(this->kappa_)) {
+      return std::nullopt;
+    }
+    const double log_clutter_factor =
+        static_cast<double>(measurement_count) * std::log(this->kappa_);
+    if (!std::isfinite(log_clutter_factor)) {
+      return std::nullopt;
+    }
+    const double clutter_factor = std::exp(log_clutter_factor);
+    if (!(clutter_factor > 0.0) || !std::isfinite(clutter_factor)) {
+      return std::nullopt;
+    }
+
+    const double phi = likelihood / clutter_factor;
+    if (!std::isfinite(phi)) {
+      return std::nullopt;
+    }
+    const double detection_term =
+        gamma_factor * this->pd_ * phi * predicted_weight;
+    if (!(detection_term > 0.0) || !std::isfinite(detection_term)) {
+      return std::nullopt;
+    }
+    return detection_term;
+  }
+
+  /**
+   * @brief Stack the observation matrix once for each measurement in a cell.
+   * @param measurement_count Number of measurements in the cell.
+   * @return Observation matrix with one block per measurement.
+   */
+  static Eigen::MatrixXd MakeStackedObservation(const size_t measurement_count) {
+    Eigen::MatrixXd observation = Eigen::MatrixXd::Zero(
+        static_cast<Eigen::Index>(
+            MotionModel::measurement_size * measurement_count),
+        MotionModel::state_size);
+    for (size_t i = 0u; i < measurement_count; ++i) {
+      const auto& H = MotionModel::GetObservationMatrix();
+      observation.block(
+          static_cast<Eigen::Index>(i * MotionModel::measurement_size),
+          0, MotionModel::measurement_size, MotionModel::state_size) = H;
+    }
+    return observation;
+  }
+
+  /**
+   * @brief Compute the Kalman gain, returning no value for an invalid innovation.
+   * @param hypothesis Predicted hypothesis providing the covariance.
+   * @param innovation Innovation covariance of the stacked measurements.
+   * @param observation Stacked observation matrix.
+   * @return The Kalman gain, or no value if the innovation or gain is invalid.
+   */
+  static std::optional<Eigen::MatrixXd> MakeKalmanGain(
+      const PhdHypothesis& hypothesis,
+      const Eigen::MatrixXd& innovation,
+      const Eigen::MatrixXd& observation) {
+    Eigen::LDLT<Eigen::MatrixXd> innovation_ldlt(innovation);
+    if (innovation_ldlt.info() != Eigen::Success ||
+        !innovation_ldlt.isPositive() || !innovation.allFinite()) {
+      return std::nullopt;
+    }
+    Eigen::MatrixXd innovation_inverse =
+        innovation_ldlt.solve(
+            Eigen::MatrixXd::Identity(innovation.rows(), innovation.cols()));
+    if (!innovation_inverse.allFinite()) {
+      return std::nullopt;
+    }
+
+    Eigen::MatrixXd gain =
+        hypothesis.predicted_covariance * observation.transpose() *
+        innovation_inverse;
+    if (!gain.allFinite()) {
+      return std::nullopt;
+    }
+    return gain;
+  }
+
+  /**
+   * @brief Initialize missing hypothesis extents from the configured prior.
+   *
+   * Updates working hypotheses in place and throws if the extent prior is invalid.
+   */
   void InitializeExtents() {
     constexpr double dimension = static_cast<double>(MotionModel::measurement_size);
     if (!(extent_prior_degrees_of_freedom_ > dimension + 1.0) ||
@@ -404,6 +543,16 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     }
   }
 
+  /**
+   * @brief Compute extent statistics from the measurements in one cell.
+   * @param[in] measurements Measurements used to estimate the cell extent.
+   * @param[in] cell_indices Indices of measurements belonging to the cell.
+   * @return The scatter and count update, or no value when fewer than two
+   *         measurements are available.
+   *
+   * @throws std::invalid_argument If a selected measurement is non-finite.
+   * @throws std::runtime_error If the scatter eigendecomposition fails.
+   */
   std::optional<ExtentMeasurementUpdate> MakeExtentMeasurementUpdate(
       const std::vector<Measurement>& measurements,
       const std::vector<size_t>& cell_indices) const {
@@ -446,6 +595,13 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     return ExtentMeasurementUpdate{corrected_scatter, count};
   }
 
+  /**
+   * @brief Apply extent statistics to a hypothesis in place.
+   * @param[in,out] hypothesis Hypothesis whose extent is updated.
+   * @param[in] update Extent scatter and measurement count to apply.
+   *
+   * @throws std::logic_error If the hypothesis extent was not initialized.
+   */
   void ApplyExtentUpdate(PhdHypothesis& hypothesis,
                          const ExtentMeasurementUpdate& update) const {
     if (!hypothesis.extent.has_value()) {
@@ -455,6 +611,12 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     hypothesis.extent->degrees_of_freedom += update.measurement_count;
   }
 
+  /**
+   * @brief Rebuild the measurement partitions using the configured partitioners.
+   * @param[in] measurements Measurements to partition.
+   *
+   * Replaces the stored partition indices in place.
+   */
   void MakePartitioning(const std::vector<Measurement>& measurements) {
     partition_indices_.clear();
 
@@ -467,6 +629,14 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
   using StackedMeasurement =
       std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::MatrixXd, Eigen::MatrixXd>;
 
+  /**
+   * @brief Build stacked measurement, mean, innovation, and noise values for a cell.
+   * @param[in] measurements Measurements to stack.
+   * @param[in] cell_indices Indices of measurements belonging to the cell.
+   * @param[in] hypothesis Hypothesis providing the predicted state and covariance.
+   * @return The stacked values, or no value if the resulting measurement or
+   *         covariance contains non-finite values.
+   */
   std::optional<StackedMeasurement> MakeStackedMeasurement(
       const std::vector<Measurement>& measurements,
       const std::vector<size_t>& cell_indices,
@@ -524,6 +694,13 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
                               stacked_innovation, stacked_measurement_noise};
   }
 
+  /**
+   * @brief Evaluate a multivariate normal probability density.
+   * @param[in] value Measurement vector at which to evaluate the density.
+   * @param[in] mean Mean of the distribution.
+   * @param[in] covariance Covariance matrix of the distribution.
+   * @return The probability density, or zero if the inputs or factorization are invalid.
+   */
   static double NormPdfDynamic(const Eigen::VectorXd& value,
                                const Eigen::VectorXd& mean,
                                const Eigen::MatrixXd& covariance) {
