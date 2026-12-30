@@ -13,19 +13,21 @@
 #include <vector>
 
 #include "cv_gm_phd.hpp"
+#include "filter_factory.hpp"
 #include "matplotlibcpp.hpp"
 #include "ospa.hpp"
 
 namespace plt = matplotlibcpp;
 
-constexpr size_t measurements_number = 100u;
+constexpr size_t measurements_number = 300u;
+constexpr size_t minimum_object_duration = 40u;
 constexpr double dt = 0.1;
 constexpr double clutter_area_min = -20.0;
 constexpr double clutter_area_max = 20.0;
 constexpr double ospa_cutoff = 10.0;
 constexpr double ospa_order = 2.0;
 
-constexpr unsigned int random_seed = 0;  // 20261018u;
+constexpr unsigned int random_seed = 20261018u;
 using Filter = gm_phd_example::GmPhdCv;
 using Measurements = std::vector<Filter::Measurement>;
 
@@ -65,8 +67,9 @@ struct ExperimentResult {
 Simulation GenerateSimulation(const unsigned int seed) {
   std::mt19937 random_engine(seed);
   std::uniform_int_distribution<size_t> objects_number_dist(3u, 7u);
-  std::uniform_int_distribution<size_t> start_dist(0u, measurements_number - 20u);
-  std::uniform_int_distribution<size_t> duration_dist(20u, measurements_number);
+  std::uniform_int_distribution<size_t> start_dist(0u,
+                                                   measurements_number - minimum_object_duration);
+  std::uniform_int_distribution<size_t> duration_dist(minimum_object_duration, measurements_number);
   std::uniform_real_distribution<double> pose_dist(-10.0, 10.0);
   std::uniform_real_distribution<double> velocity_dist(-1.0, 1.0);
   std::uniform_real_distribution<double> turn_rate_dist(0.08, 0.2);
@@ -85,7 +88,8 @@ Simulation GenerateSimulation(const unsigned int seed) {
 
   for (size_t index = 0u; index < objects_number; ++index) {
     const auto first_scan = draw(start_dist);
-    const auto last_scan = std::min(measurements_number - 1u, first_scan + draw(duration_dist));
+    const auto last_scan =
+        std::min(measurements_number - 1u, first_scan + draw(duration_dist) - 1u);
     SimulatedObject object{first_scan, last_scan, Filter::StateVector::Zero(), 0.0};
     object.state << draw(pose_dist), draw(velocity_dist), draw(pose_dist), draw(velocity_dist);
     object.turn_rate = draw(turn_rate_dist) * (draw(turn_direction_dist) ? 1.0 : -1.0);
@@ -249,8 +253,10 @@ void SaveAndShow(const std::filesystem::path& output_path) {
 
 ExperimentResult RunExperiment(const Simulation& simulation, const FilterParameters& parameters,
                                const bool print_scan_metrics = false) {
-  Filter filter;
-  const auto calibration = filter.SetCalibrations(
+  auto filter = mot::FilterFactory<gm_phd_example::CvMotionModel,
+                                   gm_phd_example::CvBirthModel>::CreateFilter(
+      mot::FilterType::GM_PHD);
+  const auto calibration = filter->SetCalibrations(
       "pd", parameters.pd, "ps", parameters.ps, "kappa", parameters.kappa, "truncation_threshold",
       parameters.truncation_threshold, "merging_threshold", parameters.merging_threshold,
       "extraction_threshold", parameters.extraction_threshold);
@@ -265,12 +271,12 @@ ExperimentResult RunExperiment(const Simulation& simulation, const FilterParamet
   result.weights_sum.reserve(measurements_number);
   result.ospa_scores.reserve(measurements_number);
   for (auto index = 0u; index < measurements_number; index++) {
-    filter.Run(static_cast<double>(index + 1u) * dt, simulation.measurements.at(index));
-    const auto& objects = filter.GetObjects();
+    filter->Run(static_cast<double>(index + 1u) * dt, simulation.measurements.at(index));
+    const auto& objects = filter->GetObjects();
     result.objects_by_scan.push_back(objects);
     result.object_count.push_back(static_cast<int>(objects.size()));
     result.truth_object_count.push_back(static_cast<int>(simulation.truth.at(index).size()));
-    result.weights_sum.push_back(filter.GetWeightsSum());
+    result.weights_sum.push_back(filter->GetWeightsSum());
     std::vector<mot::OspaPosition> estimated_positions;
     estimated_positions.reserve(objects.size());
     for (const auto& object : objects) {
@@ -286,7 +292,7 @@ ExperimentResult RunExperiment(const Simulation& simulation, const FilterParamet
     if (print_scan_metrics) {
       std::cout << "Scan index: " << index << ", Objects number: " << objects.size()
                 << ", Truth objects: " << simulation.truth.at(index).size()
-                << ", Weights Sum: " << filter.GetWeightsSum()
+                << ", Weights Sum: " << filter->GetWeightsSum()
                 << ", OSPA: " << result.ospa_scores.back() << " m\n";
     }
   }

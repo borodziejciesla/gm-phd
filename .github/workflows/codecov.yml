@@ -1,0 +1,49 @@
+name: Codecov
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y gcovr libeigen3-dev libtbb-dev
+
+      - name: Configure coverage build
+        run: >
+          cmake -S . -B build
+          -DBUILD_TESTS=ON
+          -DBUILD_EXAMPLE=OFF
+          -DENABLE_COVERAGE=ON
+          -DCMAKE_BUILD_TYPE=Debug
+
+      - name: Build tests
+        run: cmake --build build --parallel 2
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Generate coverage report
+        run: >
+          gcovr --root . --object-directory build
+          --filter 'include/' --filter 'src/'
+          --exclude 'build/_deps/'
+          --xml-pretty --output build/coverage.xml --print-summary
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          files: build/coverage.xml
+          use_oidc: true
+          fail_ci_if_error: true

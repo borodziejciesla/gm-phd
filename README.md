@@ -10,6 +10,9 @@ Multi-object tracking without explicit measurement-to-track association.
 [![CMake](https://img.shields.io/badge/CMake-%E2%89%A53.22-064F8C?logo=cmake&logoColor=white)](https://cmake.org/)
 [![Eigen](https://img.shields.io/badge/Eigen-linear%20algebra-1D3557)](https://eigen.tuxfamily.org/)
 
+[![CodeFactor](https://www.codefactor.io/repository/github/borodziejciesla/gm-phd/badge)](https://www.codefactor.io/repository/github/borodziejciesla/gm-phd)
+[![codecov](https://codecov.io/gh/borodziejciesla/gm-phd/branch/main/graph/badge.svg?token=OYQ0DULV68)](https://codecov.io/gh/borodziejciesla/gm-phd)
+
 </div>
 
 ## 1. Random Finite Set and PHD Filters
@@ -31,10 +34,11 @@ recursively estimate:
 - position and velocity uncertainty; and
 - target births and deaths.
 
-This approach avoids the need for explicit, one-to-one data association at
-every scan. Its main advantages are robustness to clutter, missed detections,
-and changes in cardinality. It is particularly useful when many targets move
-simultaneously and no permanent track identity is required.
+The current example uses a constant-velocity (CV) motion model and generates a
+random scene with a varying number of objects, dynamic births and deaths,
+measurements, filtering, and plots. The simulation runs for 200 scans, and
+every object is active for at least 60 scans. Ground-truth objects follow smooth
+constant-turn-rate trajectories, while the filter retains its CV motion model.
 
 ![Comparison of measurement association in Kalman filtering and PHD filtering](fig/kf_phd.jpeg)
 
@@ -141,6 +145,33 @@ The sum of all PHD hypothesis weights estimates expected cardinality. It is
 not always equal to the number of extracted objects: weight sum is a
 cardinality estimate, while extraction is a thresholded state estimate.
 
+### GGIW-PHD for extended targets
+
+An extended target can produce several measurements in one scan. A full
+**Gamma-Gaussian-Inverse-Wishart (GGIW)** mixture models each target component
+with a Gamma distribution for its measurement rate, a Gaussian distribution
+for its kinematic state, and an inverse-Wishart distribution for its spatial
+extent. The measurement rate models how many detections a target generates;
+the extent distribution describes the size and shape inferred from those
+detections.
+
+The measurement set must be partitioned into non-empty cells, each treated as
+a possible group of measurements from one target. This lets the update handle
+clusters rather than assuming one measurement per target. In this repository,
+`GgiwPhd` uses the distance partitioner (`max_distance`) to group neighboring
+measurements, stacks each cell for a Gaussian state update, and weights the
+result using the shared `gamma` measurement-rate parameter, detection
+probability, and clutter intensity.
+
+**Implementation scope:** this is a partial GGIW implementation. Each
+hypothesis stores its Gaussian kinematic state and inverse-Wishart extent
+parameters; the extent is updated from the measurement-cell scatter, with
+measurement noise removed. The measurement rate `gamma` remains shared across
+hypotheses, and the extent update is an approximation for the example's
+perimeter-sampled rectangles rather than a complete random-matrix GGIW
+derivation. Extracted GGIW objects expose extent covariance, length, width,
+orientation, and degrees of freedom directly from the filter.
+
 ## 3. Implementation and Interface
 
 ### Project layout
@@ -164,10 +195,9 @@ and oneTBB accelerate the independent prediction and update operations.
 The filter uses named calibration parameters:
 
 ```cpp
-using Filter = mot::GmPhd<mot::CvMotionModel, mot::BirthModelDummy>;
-
-Filter filter;
-filter.SetCalibrations(
+auto filter = mot::FilterFactory<mot::CvMotionModel, mot::BirthModelDummy>::CreateFilter(
+    mot::FilterType::GM_PHD);
+filter->SetCalibrations(
     "pd", 0.9,
     "ps", 0.95,
     "kappa", 0.01,
@@ -196,8 +226,8 @@ Each scan is processed by `Run`:
 using Measurement = mot::ValueWithCovariance<2>;
 
 std::vector<Measurement> measurements;
-filter.Run(timestamp, measurements);
-const auto& objects = filter.GetObjects();
+filter->Run(timestamp, measurements);
+const auto& objects = filter->GetObjects();
 ```
 
 - `timestamp` is the current scan time and determines the prediction interval;
@@ -353,6 +383,90 @@ assumes constant velocity. The CV model is therefore a deliberate
 approximation. OSPA depends on the random seed and selected calibration, so
 the reported values describe this reproducible scene only.
 
+### Moving sensor
+
+The moving-sensor example runs a deterministic scene with three targets and a
+host following a curved path. At each scan it converts the host pose change
+into the previous sensor frame, calls `MoveSensor()`, and supplies detections
+in the current sensor frame. The plots convert the host path, detections,
+ground truth, and estimated object trajectories to the global frame.
+
+Run it with:
+
+```bash
+./build/example/gm-phd_example_moving_sensor
+```
+
+It writes six plots to `fig/moving_sensor/`: global XY trajectories and
+detections, X and Y coordinates over time, extracted object count, PHD weight
+sum, and OSPA distance.
+
+![Moving sensor: global trajectories and detections](fig/moving_sensor/positions_xy.png)
+
+The XY plot shows estimated and ground-truth object trajectories, target and
+clutter detections, and the host/sensor path, all in global coordinates.
+
+![Global X coordinate over time](fig/moving_sensor/x_vs_time.png)
+
+![Global Y coordinate over time](fig/moving_sensor/y_vs_time.png)
+
+![Extracted object count and ground truth](fig/moving_sensor/object_count.png)
+
+![PHD weight sum and ground-truth object count](fig/moving_sensor/phd_weight_sum.png)
+
+![OSPA distance](fig/moving_sensor/ospa.png)
+
+### GGIW-PHD extended-object results
+
+The GGIW-PHD example simulates 25 s (250 scans at 0.1 s), with six scheduled
+objects and two to six active at a time. It uses a fixed random seed to tune
+the filter on the first 100 scans, then plots the full run. Each active object
+is a rectangle whose long axis follows its velocity vector and generates eight
+detections sampled uniformly along its perimeter per scan, with `0.4 m`
+Gaussian sensor noise. The trajectories are spaced so active object shapes
+remain separate. A coordinate search selects `ps`, `kappa`, `gamma`,
+`max_distance`, and the pruning, merging, and extraction thresholds by
+minimizing mean OSPA (`c = 10 m`, `p = 2`) on that tuning window. The scene
+also adds Poisson-distributed clutter with mean 8 detections per scan uniformly
+distributed in a 50 m x 50 m area.
+
+The filter returns each extracted object's extent covariance, length, width,
+orientation, and inverse-Wishart degrees of freedom. The extent covariance is
+updated from the measurement-cell scatter after subtracting measurement noise;
+its eigenvectors and eigenvalues follow the random-matrix representation
+surveyed in [Granström et al.](https://arxiv.org/abs/1604.00970). The displayed
+rectangle dimensions map this covariance to the example's perimeter-sampling
+model and are therefore sensitive to clutter and measurement association.
+
+The OSPA score includes both localization and cardinality errors. The selected
+parameters and scores are printed when the example runs. This is a reproducible
+synthetic example, not a general performance guarantee.
+
+![GGIW-PHD estimated centers and extents, ground-truth paths, and measurements](fig/ggiw/positions_xy.png)
+
+The XY view shows estimated centers, estimated extent outlines, trajectories,
+measurements, and ground-truth rectangle outlines sampled every 20 scans. The
+`extent_dimensions.png` plot compares mean estimated and ground-truth lengths
+and widths:
+
+![GGIW-PHD estimated and ground-truth object dimensions](fig/ggiw/extent_dimensions.png)
+
+The generated animation shows the ground-truth and estimated
+rectangles, per-scan detections, and estimated centers (one frame every two
+scans):
+
+![GGIW-PHD extended objects, estimated extents, detections, and centers](fig/ggiw/extended_objects.gif)
+
+![GGIW-PHD X coordinate over time](fig/ggiw/x_vs_time.png)
+
+![GGIW-PHD Y coordinate over time](fig/ggiw/y_vs_time.png)
+
+![GGIW-PHD extracted object count and ground truth](fig/ggiw/object_count.png)
+
+![GGIW-PHD weight sum and ground-truth object count](fig/ggiw/phd_weight_sum.png)
+
+![GGIW-PHD OSPA distance](fig/ggiw/ospa.png)
+
 ## Requirements
 
 ### Core library
@@ -367,6 +481,7 @@ The optional visualization example additionally requires:
 - Python 3;
 - NumPy;
 - Matplotlib;
+- Pillow (to write the GGIW animation);
 - Python development headers and libraries.
 
 ## Build and Run
@@ -384,6 +499,23 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
+The Codecov workflow builds the tests with coverage instrumentation, runs them,
+and uploads a Cobertura report. To generate the same report locally:
+
+```bash
+cmake -S . -B build-coverage \
+  -DBUILD_TESTS=ON \
+  -DBUILD_EXAMPLE=OFF \
+  -DENABLE_COVERAGE=ON \
+  -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-coverage -j
+ctest --test-dir build-coverage --output-on-failure
+gcovr --root . --object-directory build-coverage \
+  --filter 'include/' --filter 'src/' \
+  --exclude 'build-coverage/_deps/' \
+  --xml-pretty --output build-coverage/coverage.xml --print-summary
+```
+
 Run the visualization example:
 
 ```bash
@@ -393,12 +525,101 @@ Run the visualization example:
 The example tunes the 50-run configuration, prints scan metrics, and writes
 the six plots to `fig/`.
 
+Run the GGIW-PHD extended-object example:
+
+```bash
+./build/example/gm-phd_example_ggiw
+```
+
+It simulates six scheduled moving objects over 25 seconds. The long-lived
+tracks cover tens of metres and cross at two separate locations and times;
+other objects enter and leave during the run, so two to six are active at a
+time. Each active rectangle is aligned to its object's velocity and produces
+eight perimeter-sampled measurements per scan, with `0.4 m` Gaussian sensor
+noise. Active rectangles are kept spatially separate. It prints extracted
+object estimates and saves seven plots plus an animated GIF to `fig/ggiw/`.
+The plots and GIF include the per-scan extent estimates. The GIF shows the
+ground-truth and estimated rectangles, detections, and estimated centers, with
+one frame every two scans. The example uses a fixed random seed so runs are
+repeatable.
+
 To build only the library and tests:
 
 ```bash
 cmake -S . -B build -DBUILD_EXAMPLE=OFF -DBUILD_TESTS=ON
 cmake --build build -j
 ```
+
+## Minimal usage
+
+The filter is configured with a motion model and a birth model:
+
+```cpp
+#include "birth_model_dummy.hpp"
+#include "cv_motion_model.hpp"
+#include "filter_factory.hpp"
+
+auto filter = mot::FilterFactory<mot::CvMotionModel, mot::BirthModelDummy>::CreateFilter(
+    mot::FilterType::GM_PHD);
+filter->SetCalibrations(
+    "pd", 0.9,                    // probability of detection
+    "ps", 0.95,                   // probability of survival
+    "kappa", 0.01,                // clutter intensity
+    "truncation_threshold", 0.01,
+    "merging_threshold", 4.0);
+
+filter->Run(timestamp, measurements);
+const auto& objects = filter->GetObjects();
+```
+
+The CV model uses a four-dimensional state:
+
+```text
+[ x, vx, y, vy ]
+```
+
+Measurements contain position only:
+
+```text
+[ x, y ]
+```
+
+`Run(timestamp, measurements)` uses the scan's measurements for both the
+measurement update and measurement-conditioned birth hypotheses.
+
+## Project layout
+
+```text
+include/
+  gm_phd.hpp              GM-PHD filter implementation
+  cv_motion_model.hpp     constant-velocity model
+  birth_model_base.hpp    birth model interface
+src/
+  cv_motion_model.cpp     CV model implementation
+example/
+  example.cpp             dynamic multi-object simulation and visualization
+  moving_sensor_example.cpp moving-host simulation and global-frame plots
+  ggiw_extended_objects_example.cpp multi-detection extended-object simulation
+tests/
+  *_test.cpp              unit tests
+fig/
+  *.png                   example plots
+  ggiw/                   extended-object GGIW-PHD plots
+  moving_sensor/          moving-sensor example plots
+```
+
+## Algorithm
+
+For every measurement scan, the filter performs:
+
+1. prediction of existing hypotheses using the motion model,
+2. prediction of birth hypotheses,
+3. measurement update,
+4. pruning and merging of Gaussian components,
+5. extraction of object states.
+
+The implementation uses Eigen for matrix operations and oneTBB for the
+parallel algorithms used by the filter.
 
 ## References
 
