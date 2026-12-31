@@ -1,12 +1,12 @@
 #include <numbers>
 
 #include "birth_model_dummy.hpp"
-#include "cv_motion_model.hpp"
+#include "cv_gm_phd.hpp"
 #include "gtest/gtest.h"
 #include "phd.hpp"
 
 namespace {
-using TestPhd = mot::Phd<mot::CvMotionModel, mot::BirthModelDummy>;
+using TestPhd = mot::Phd<gm_phd_example::CvMotionModel, mot::BirthModelDummy>;
 
 class SensorMovementTestPhd : public TestPhd {
  public:

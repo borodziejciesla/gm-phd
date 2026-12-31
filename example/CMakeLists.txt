@@ -43,6 +43,7 @@ target_link_libraries(${MOVING_SENSOR_EXAMPLE_TARGET}
 
 set(GGIW_EXAMPLE_TARGET ${EXAMPLE_PROJECT_NAME}_ggiw)
 add_executable(${GGIW_EXAMPLE_TARGET}
+  cv_gm_phd.cpp
   ggiw_extended_objects_example.cpp
 )
 

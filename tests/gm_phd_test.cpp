@@ -7,15 +7,16 @@
 #include <vector>
 
 #include "birth_model_dummy.hpp"
-#include "cv_motion_model.hpp"
+#include "cv_gm_phd.hpp"
 #include "gtest/gtest.h"
 #include "ospa.hpp"
 
 namespace {
-using TestMeasurement = mot::ValueWithCovariance<mot::CvMotionModel::measurement_size>;
-using TestObject = mot::ValueWithCovariance<mot::CvMotionModel::state_size>;
+using MotionModel = gm_phd_example::CvMotionModel;
+using TestMeasurement = mot::ValueWithCovariance<MotionModel::measurement_size>;
+using TestObject = mot::ValueWithCovariance<MotionModel::state_size>;
 
-class MeasurementBirthModel : public mot::BirthModelBase<mot::CvMotionModel> {
+class MeasurementBirthModel : public mot::BirthModelBase<MotionModel> {
  protected:
   ModelHypothesis PredictBirthHypothesisFromMeasurement(const Measurement& measurement) override {
     ModelHypothesis hypothesis;
@@ -115,13 +116,13 @@ TEST_F(GmPhdTests, OspaCapsLargeLocalizationErrorsAndHandlesEmptySets) {
 }
 
 TEST_F(GmPhdTests, ConstructorTest) {
-  auto gm_phd_filter = mot::GmPhd<mot::CvMotionModel, mot::BirthModelDummy>();
+  auto gm_phd_filter = mot::GmPhd<MotionModel, mot::BirthModelDummy>();
 
   EXPECT_EQ(gm_phd_filter.GetCalibration<double>("pd").value(), 0.8);
 }
 
 TEST_F(GmPhdTests, NoInputTest) {
-  class BirthModelZero : public mot::BirthModelBase<mot::CvMotionModel> {
+  class BirthModelZero : public mot::BirthModelBase<MotionModel> {
    protected:
     ModelHypothesis PredictBirthHypothesisFromMeasurement(const Measurement& measurement) {
       ModelHypothesis birth_hypothesis;
@@ -145,7 +146,7 @@ TEST_F(GmPhdTests, NoInputTest) {
     size_t PredictBirthHypothesesCount(void) { return 1u; }
   };
 
-  auto gm_phd_filter = mot::GmPhd<mot::CvMotionModel, BirthModelZero>();
+  auto gm_phd_filter = mot::GmPhd<MotionModel, BirthModelZero>();
   gm_phd_filter.Run(0.1, {});
 
   EXPECT_TRUE(gm_phd_filter.GetObjects().empty());
@@ -153,7 +154,7 @@ TEST_F(GmPhdTests, NoInputTest) {
 }
 
 TEST_F(GmPhdTests, AddSameInputTest) {
-  auto gm_phd_filter = mot::GmPhd<mot::CvMotionModel, mot::BirthModelDummy>();
+  auto gm_phd_filter = mot::GmPhd<MotionModel, mot::BirthModelDummy>();
 
   mot::ValueWithCovariance<2u> measurement;
   measurement.value << 1.0, 1.0;
@@ -168,7 +169,7 @@ TEST_F(GmPhdTests, AddSameInputTest) {
 }
 
 TEST_F(GmPhdTests, CreatesSeparateObjectsForDistinctMeasurements) {
-  auto gm_phd_filter = mot::GmPhd<mot::CvMotionModel, MeasurementBirthModel>();
+  auto gm_phd_filter = mot::GmPhd<MotionModel, MeasurementBirthModel>();
 
   mot::ValueWithCovariance<2u> first_measurement;
   first_measurement.value << 0.0, 0.0;
@@ -184,7 +185,7 @@ TEST_F(GmPhdTests, CreatesSeparateObjectsForDistinctMeasurements) {
 }
 
 TEST_F(GmPhdTests, ExtractionThresholdCanBeConfigured) {
-  auto gm_phd_filter = mot::GmPhd<mot::CvMotionModel, MeasurementBirthModel>();
+  auto gm_phd_filter = mot::GmPhd<MotionModel, MeasurementBirthModel>();
   const auto calibration = gm_phd_filter.SetCalibrations("extraction_threshold", 0.0);
   ASSERT_TRUE(calibration.has_value());
 
@@ -194,7 +195,7 @@ TEST_F(GmPhdTests, ExtractionThresholdCanBeConfigured) {
 }
 
 TEST_F(GmPhdTests, DoesNotReuseMeasurementUpdatesWithinOneScan) {
-  auto gm_phd_filter = mot::GmPhd<mot::CvMotionModel, MeasurementBirthModel>();
+  auto gm_phd_filter = mot::GmPhd<MotionModel, MeasurementBirthModel>();
   const auto first_measurement = MakeMeasurement(0.0, 0.0);
   const auto second_measurement = MakeMeasurement(1.0, 1.0);
 
@@ -204,7 +205,7 @@ TEST_F(GmPhdTests, DoesNotReuseMeasurementUpdatesWithinOneScan) {
 }
 
 TEST_F(GmPhdTests, TracksMultipleRepeatedDetections) {
-  auto gm_phd_filter = mot::GmPhd<mot::CvMotionModel, MeasurementBirthModel>();
+  auto gm_phd_filter = mot::GmPhd<MotionModel, MeasurementBirthModel>();
   const auto first_measurement = MakeMeasurement(-10.0, -5.0);
   const auto second_measurement = MakeMeasurement(10.0, 5.0);
 
@@ -219,7 +220,7 @@ TEST_F(GmPhdTests, TracksMultipleRepeatedDetections) {
 }
 
 TEST_F(GmPhdTests, TracksFourRepeatedDetections) {
-  auto gm_phd_filter = mot::GmPhd<mot::CvMotionModel, MeasurementBirthModel>();
+  auto gm_phd_filter = mot::GmPhd<MotionModel, MeasurementBirthModel>();
   const std::vector<TestMeasurement> measurements = {
       MakeMeasurement(-15.0, -10.0), MakeMeasurement(-5.0, 10.0),
       MakeMeasurement(5.0, -10.0),  MakeMeasurement(15.0, 10.0)};
@@ -234,7 +235,8 @@ TEST_F(GmPhdTests, TracksFourRepeatedDetections) {
 }
 
 TEST_F(GmPhdTests, TracksMovingTargetsInSimulation) {
-  auto gm_phd_filter = mot::GmPhd<mot::CvMotionModel, MeasurementBirthModel>();
+  auto gm_phd_filter = mot::GmPhd<MotionModel, MeasurementBirthModel>();
+  ASSERT_TRUE(gm_phd_filter.SetCalibrations("merging_threshold", 8.0).has_value());
 
   for (int frame = 0; frame < 12; ++frame) {
     const auto first_measurement =

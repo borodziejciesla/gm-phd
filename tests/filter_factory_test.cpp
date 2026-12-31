@@ -1,13 +1,14 @@
 #include "filter_factory.hpp"
 
 #include "birth_model_dummy.hpp"
-#include "cv_motion_model.hpp"
+#include "cv_gm_phd.hpp"
 #include "gtest/gtest.h"
 
 namespace {
-using Factory = mot::FilterFactory<mot::CvMotionModel, mot::BirthModelDummy>;
-using GmPhdFilter = mot::GmPhd<mot::CvMotionModel, mot::BirthModelDummy>;
-using GgiwPhdFilter = mot::GgiwPhd<mot::CvMotionModel, mot::BirthModelDummy>;
+using MotionModel = gm_phd_example::CvMotionModel;
+using Factory = mot::FilterFactory<MotionModel, mot::BirthModelDummy>;
+using GmPhdFilter = mot::GmPhd<MotionModel, mot::BirthModelDummy>;
+using GgiwPhdFilter = mot::GgiwPhd<MotionModel, mot::BirthModelDummy>;
 
 TEST(FilterFactoryTests, CreatesGmPhdFilter) {
   const auto filter = Factory::CreateFilter(mot::FilterType::GM_PHD);

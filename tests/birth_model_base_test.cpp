@@ -1,10 +1,10 @@
 #include "birth_model_base.hpp"
 
-#include "cv_motion_model.hpp"
+#include "cv_gm_phd.hpp"
 #include "gtest/gtest.h"
 
 namespace {
-class TestBirthModel : public mot::BirthModelBase<mot::CvMotionModel> {
+class TestBirthModel : public mot::BirthModelBase<gm_phd_example::CvMotionModel> {
  public:
   void SetPredictedHypothesesCount(const size_t count) { predicted_hypotheses_count_ = count; }
 
@@ -30,9 +30,9 @@ class TestBirthModel : public mot::BirthModelBase<mot::CvMotionModel> {
   size_t predicted_hypotheses_count_ = 2u;
 };
 
-mot::ValueWithCovariance<mot::CvMotionModel::measurement_size> MakeMeasurement(
+mot::ValueWithCovariance<gm_phd_example::CvMotionModel::measurement_size> MakeMeasurement(
     const double x, const double y) {
-  mot::ValueWithCovariance<mot::CvMotionModel::measurement_size> measurement;
+  mot::ValueWithCovariance<gm_phd_example::CvMotionModel::measurement_size> measurement;
   measurement.value << x, y;
   return measurement;
 }

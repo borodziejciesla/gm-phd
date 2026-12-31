@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "birth_model_base.hpp"
-#include "cv_motion_model.hpp"
+#include "cv_gm_phd.hpp"
 #include "ggiw_phd.hpp"
 #include "matplotlibcpp.hpp"
 #include "ospa.hpp"
@@ -23,8 +23,9 @@
 namespace {
 namespace plt = matplotlibcpp;
 
-using MotionModel = mot::CvMotionModel;
+using MotionModel = gm_phd_example::CvMotionModel;
 using Measurement = mot::ValueWithCovariance<MotionModel::measurement_size>;
+using MeasurementBirthModel = gm_phd_example::CvBirthModel;
 
 constexpr size_t scan_count = 250u;
 constexpr size_t tuning_scan_count = 250u;
@@ -37,20 +38,21 @@ constexpr double clutter_area_max = 30.0;
 constexpr double expected_clutter_count = 8.0;
 constexpr double sensor_noise_stddev = 0.1;
 
-class MeasurementBirthModel : public mot::BirthModelBase<MotionModel> {
- protected:
-  ModelHypothesis PredictBirthHypothesisFromMeasurement(const Measurement& measurement) override {
-    ModelHypothesis hypothesis;
-    hypothesis.weight = 0.02;
-    hypothesis.state(0) = measurement.value(0);
-    hypothesis.state(2) = measurement.value(1);
-    hypothesis.covariance.diagonal() << 1.0, 4.0, 1.0, 4.0;
-    return hypothesis;
-  }
+// class MeasurementBirthModel : public gm_phd_example::BirthModelBase<MotionModel> {
+//  protected:
+//   ModelHypothesis PredictBirthHypothesisFromMeasurement(const Measurement& measurement) override
+//   {
+//     ModelHypothesis hypothesis;
+//     hypothesis.weight = 0.02;
+//     hypothesis.state(0) = measurement.value(0);
+//     hypothesis.state(2) = measurement.value(1);
+//     hypothesis.covariance.diagonal() << 1.0, 4.0, 1.0, 4.0;
+//     return hypothesis;
+//   }
 
-  ModelHypothesis PredictBirthHypothesis() override { return {}; }
-  size_t PredictBirthHypothesesCount() override { return 0u; }
-};
+//   ModelHypothesis PredictBirthHypothesis() override { return {}; }
+//   size_t PredictBirthHypothesesCount() override { return 0u; }
+// };
 
 using Filter = mot::GgiwPhd<MotionModel, MeasurementBirthModel>;
 

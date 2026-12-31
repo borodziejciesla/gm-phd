@@ -16,6 +16,7 @@ FetchContent_MakeAvailable(googletest)
 # Tests
 ################################
 add_executable(${TEST_PROJECT_NAME}
+    ../example/cv_gm_phd.cpp
     birth_model_base_test.cpp
     calibrated_object_test.cpp
     distance_partitioner_test.cpp

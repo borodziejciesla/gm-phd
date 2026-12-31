@@ -5,11 +5,11 @@
 #include "ggiw_phd.hpp"
 
 #include "birth_model_dummy.hpp"
-#include "cv_motion_model.hpp"
+#include "cv_gm_phd.hpp"
 #include "gtest/gtest.h"
 
 namespace {
-using GgiwFilter = mot::GgiwPhd<mot::CvMotionModel, mot::BirthModelDummy>;
+using GgiwFilter = mot::GgiwPhd<gm_phd_example::CvMotionModel, mot::BirthModelDummy>;
 using Measurement = GgiwFilter::Measurement;
 
 Measurement MakeMeasurement(const double x, const double y) {

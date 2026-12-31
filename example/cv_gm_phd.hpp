@@ -3,21 +3,13 @@
 
 #include "birth_model_base.hpp"
 #include "gm_phd.hpp"
+#include "motion_model/motion_model_base.hpp"
 
 namespace gm_phd_example {
 /* Constant Velocity (CV) motion model for the GmPhd filter */
-class CvMotionModel {
+class CvMotionModel : public mot::MotionModelBase<4u, 2u> {
  public:
-  static constexpr size_t state_size = 4u;
-  static constexpr size_t measurement_size = 2u;
-
-  using StateVector = mot::Vector<state_size>;
-  using StateMatrix = mot::Matrix<state_size>;
-  using MeasurementVector = mot::Vector<measurement_size>;
-  using MeasurementMatrix = mot::Matrix<measurement_size>;
-  using Observer = mot::ObservationMatrix<state_size, measurement_size>;
-
-  using CvHypothesis = mot::Hypothesis<state_size, measurement_size>;
+  using CvHypothesis = ModelHypothesis;
 
   static void PrepareTransitionMatrix(const double time_delta);
   static void PrepareObservationMatrix(void);

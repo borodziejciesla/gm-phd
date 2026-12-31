@@ -2,10 +2,10 @@
 #define MOT_INCLUDE_BIRTH_MODEL_DUMMY_HPP_
 
 #include "birth_model_base.hpp"
-#include "cv_motion_model.hpp"
+#include "cv_gm_phd.hpp"
 
 namespace mot {
-class BirthModelDummy : public BirthModelBase<CvMotionModel> {
+class BirthModelDummy : public BirthModelBase<gm_phd_example::CvMotionModel> {
  protected:
   ModelHypothesis PredictBirthHypothesisFromMeasurement(const Measurement& measurement) {
     ModelHypothesis birth_hypothesis;

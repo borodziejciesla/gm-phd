@@ -187,6 +187,7 @@ orientation, and degrees of freedom directly from the filter.
 ```text
 include/gm_phd.hpp        GM-PHD filter implementation
 include/birth_model_base.hpp
+include/motion_model/motion_model_base.hpp common motion-model dimensions and types
 include/ospa.hpp          OSPA metric
 example/cv_motion_model.hpp constant-velocity example model (inline implementation)
 example/example.cpp       simulation and visualization
@@ -614,6 +615,8 @@ measurement update and measurement-conditioned birth hypotheses.
 include/
   gm_phd.hpp              GM-PHD filter implementation
   birth_model_base.hpp    birth model interface
+  motion_model/
+    motion_model_base.hpp common motion-model dimensions and types
 example/
   cv_motion_model.hpp     constant-velocity example model and inline implementation
   cv_gm_phd.hpp           CV motion and birth models for the GM-PHD example
