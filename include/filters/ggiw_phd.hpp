@@ -14,7 +14,6 @@
 #include <random>
 #include <ranges>
 #include <stdexcept>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -54,9 +53,11 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
  public:
   using Base = Phd<MotionModel, BirthModelType>;
   using typename Base::Measurement;
+  using typename Base::MeasurementMatrix;
   using typename Base::MeasurementVector;
   using typename Base::Object;
   using typename Base::PhdHypothesis;
+  using typename Base::StateMatrix;
 
  protected:
   using ExtentState = InverseWishartExtent<MotionModel::measurement_size>;
@@ -271,6 +272,13 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
     double measurement_count;
   };
 
+  struct ClusterStatistics {
+    MeasurementVector mean_residual;
+    MeasurementMatrix mean_covariance;
+    double within_cluster_scatter;
+    double log_determinant_factor;
+  };
+
   struct WeightedHypothesis {
     PhdHypothesis hypothesis;
     double log_weight;
@@ -376,52 +384,77 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
   }
 
   /**
-   * @brief Apply one cell's measurements to a hypothesis; reject invalid updates.
-   * @param measurements Measurements used to update the hypothesis.
-   * @param cell_indices Indices of measurements belonging to this cell.
+   * @brief Update a hypothesis using cluster mean and scatter statistics.
+   * @param measurements Measurements assigned to the cluster.
+   * @param cell_indices Indices of those measurements.
    * @param hypothesis Predicted hypothesis to update.
-   * @param extent_update Optional extent statistics for this cell.
+   * @param extent_update Extent statistics for the cluster.
    * @return The updated hypothesis, or no value if the update is invalid.
    */
   std::optional<WeightedHypothesis> MakeHypothesisMeasurementUpdate(
       const std::vector<Measurement>& measurements, const std::vector<size_t>& cell_indices,
       const PhdHypothesis& hypothesis,
       const std::optional<ExtentMeasurementUpdate>& extent_update) const {
-    const auto stacked = MakeStackedMeasurement(measurements, cell_indices, hypothesis);
-    if (!stacked.has_value()) {
+    const auto statistics = MakeClusterStatistics(measurements, cell_indices, hypothesis);
+    if (!statistics.has_value()) {
       return std::nullopt;
     }
 
-    const auto& [stacked_measurement, stacked_mean, stacked_innovation, stacked_measurement_noise] =
-        *stacked;
-    const auto log_likelihood =
-        LogNormPdfDynamic(stacked_measurement, stacked_mean, stacked_innovation);
-    if (!log_likelihood.has_value()) {
+    const auto& observation = MotionModel::GetObservationMatrix();
+    const MeasurementMatrix predicted_measurement_covariance =
+        observation * hypothesis.predicted_covariance * observation.transpose();
+    const MeasurementMatrix innovation =
+        predicted_measurement_covariance + statistics->mean_covariance;
+    if (!innovation.allFinite()) {
+      return std::nullopt;
+    }
+
+    Eigen::LLT<MeasurementMatrix> innovation_factorization(innovation);
+    if (innovation_factorization.info() != Eigen::Success) {
+      return std::nullopt;
+    }
+
+    const MeasurementVector solved_mean_residual =
+        innovation_factorization.solve(statistics->mean_residual);
+    const MeasurementMatrix innovation_inverse =
+        innovation_factorization.solve(MeasurementMatrix::Identity());
+    if (!solved_mean_residual.allFinite() || !innovation_inverse.allFinite()) {
+      return std::nullopt;
+    }
+
+    const double log_determinant_innovation =
+        2.0 * innovation_factorization.matrixL().toDenseMatrix().diagonal().array().log().sum();
+    const double quadratic =
+        statistics->within_cluster_scatter + statistics->mean_residual.dot(solved_mean_residual);
+    const double log_likelihood =
+        -0.5 *
+        (static_cast<double>(cell_indices.size()) *
+             static_cast<double>(MotionModel::measurement_size) * std::log(2.0 * std::numbers::pi) +
+         statistics->log_determinant_factor + log_determinant_innovation + quadratic);
+    if (!std::isfinite(log_likelihood)) {
       return std::nullopt;
     }
 
     const auto log_detection_term =
-        MakeLogDetectionTerm(*log_likelihood, cell_indices.size(), hypothesis.predicted_weight);
+        MakeLogDetectionTerm(log_likelihood, cell_indices.size(), hypothesis.predicted_weight);
     if (!log_detection_term.has_value()) {
       return std::nullopt;
     }
 
-    const Eigen::MatrixXd observation = MakeStackedObservation(cell_indices.size());
-    const auto gain = MakeKalmanGain(hypothesis, stacked_innovation, observation);
-    if (!gain.has_value()) {
+    using KalmanGain = typename PhdHypothesis::KalmanGain;
+    const KalmanGain gain =
+        hypothesis.predicted_covariance * observation.transpose() * innovation_inverse;
+    if (!gain.allFinite()) {
       return std::nullopt;
     }
 
     PhdHypothesis updated_hypothesis = hypothesis;
-    updated_hypothesis.state =
-        hypothesis.predicted_state + *gain * (stacked_measurement - stacked_mean);
+    updated_hypothesis.state = hypothesis.predicted_state + gain * statistics->mean_residual;
 
-    const Eigen::MatrixXd residual_projection =
-        Eigen::MatrixXd::Identity(MotionModel::state_size, MotionModel::state_size) -
-        *gain * observation;
+    const StateMatrix residual_projection = StateMatrix::Identity() - gain * observation;
     updated_hypothesis.covariance =
         residual_projection * hypothesis.predicted_covariance * residual_projection.transpose() +
-        *gain * stacked_measurement_noise * gain->transpose();
+        gain * statistics->mean_covariance * gain.transpose();
     if (!updated_hypothesis.state.allFinite() || !updated_hypothesis.covariance.allFinite()) {
       return std::nullopt;
     }
@@ -432,8 +465,102 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
   }
 
   /**
+   * @brief Compute cluster mean and scatter using the expected extent in each measurement noise.
+   * @param measurements Measurements assigned to the cluster.
+   * @param cell_indices Indices of those measurements.
+   * @param hypothesis Predicted hypothesis providing the expected extent.
+   * @return Weighted cluster statistics, or no value if an input or covariance is invalid.
+   */
+  std::optional<ClusterStatistics> MakeClusterStatistics(
+      const std::vector<Measurement>& measurements, const std::vector<size_t>& cell_indices,
+      const PhdHypothesis& hypothesis) const {
+    if (!hypothesis.extent.has_value()) {
+      return std::nullopt;
+    }
+
+    constexpr double dimension = static_cast<double>(MotionModel::measurement_size);
+    const double extent_denominator = hypothesis.extent->degrees_of_freedom - dimension - 1.0;
+    if (!(extent_denominator > 0.0) || !std::isfinite(extent_denominator) ||
+        !hypothesis.extent->scale_matrix.allFinite()) {
+      return std::nullopt;
+    }
+    const MeasurementMatrix expected_extent = hypothesis.extent->scale_matrix / extent_denominator;
+    if (!expected_extent.allFinite()) {
+      return std::nullopt;
+    }
+
+    const auto predicted_mean = MotionModel::GetObservationMatrix() * hypothesis.predicted_state;
+    MeasurementMatrix information = MeasurementMatrix::Zero();
+    MeasurementVector weighted_residual = MeasurementVector::Zero();
+    std::vector<MeasurementVector> residuals;
+    std::vector<MeasurementMatrix> precisions;
+    residuals.reserve(cell_indices.size());
+    precisions.reserve(cell_indices.size());
+    double log_determinant_noise = 0.0;
+
+    for (const size_t index : cell_indices) {
+      const auto& measurement = measurements.at(index);
+      if (!measurement.value.allFinite()) {
+        return std::nullopt;
+      }
+
+      MeasurementMatrix measurement_noise = measurement.covariance;
+      if (!measurement_noise.allFinite()) {
+        measurement_noise = 1.0e-9 * MeasurementMatrix::Identity();
+      }
+      const MeasurementMatrix total_noise = expected_extent + measurement_noise;
+      Eigen::LLT<MeasurementMatrix> noise_factorization(total_noise);
+      if (noise_factorization.info() != Eigen::Success) {
+        return std::nullopt;
+      }
+
+      const MeasurementMatrix precision = noise_factorization.solve(MeasurementMatrix::Identity());
+      const auto diagonal = noise_factorization.matrixL().toDenseMatrix().diagonal();
+      const double log_determinant = 2.0 * diagonal.array().log().sum();
+      if (!precision.allFinite() || !std::isfinite(log_determinant)) {
+        return std::nullopt;
+      }
+
+      const MeasurementVector residual = measurement.value - predicted_mean;
+      information += precision;
+      weighted_residual.noalias() += precision * residual;
+      residuals.push_back(residual);
+      precisions.push_back(precision);
+      log_determinant_noise += log_determinant;
+    }
+
+    Eigen::LLT<MeasurementMatrix> information_factorization(information);
+    if (information_factorization.info() != Eigen::Success) {
+      return std::nullopt;
+    }
+    const MeasurementMatrix mean_covariance =
+        information_factorization.solve(MeasurementMatrix::Identity());
+    const MeasurementVector mean_residual = mean_covariance * weighted_residual;
+    if (!mean_covariance.allFinite() || !mean_residual.allFinite()) {
+      return std::nullopt;
+    }
+
+    double within_cluster_scatter = 0.0;
+    for (size_t i = 0u; i < residuals.size(); ++i) {
+      const MeasurementVector centered_residual = residuals[i] - mean_residual;
+      within_cluster_scatter += centered_residual.dot(precisions[i] * centered_residual);
+    }
+    const auto information_diagonal =
+        information_factorization.matrixL().toDenseMatrix().diagonal();
+    const double log_determinant_information = 2.0 * information_diagonal.array().log().sum();
+    const double log_determinant_factor = log_determinant_noise + log_determinant_information;
+    if (!(within_cluster_scatter >= 0.0) || !std::isfinite(within_cluster_scatter) ||
+        !std::isfinite(log_determinant_factor)) {
+      return std::nullopt;
+    }
+
+    return ClusterStatistics{mean_residual, mean_covariance, within_cluster_scatter,
+                             log_determinant_factor};
+  }
+
+  /**
    * @brief Compute the log measurement detection weight including clutter correction.
-   * @param log_likelihood Log likelihood of the stacked measurements.
+   * @param log_likelihood Log likelihood of the cluster measurements.
    * @param measurement_count Number of measurements in the cell.
    * @param predicted_weight Predicted weight of the hypothesis.
    * @return The finite log detection weight, or no value if invalid.
@@ -467,52 +594,6 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
       return std::nullopt;
     }
     return log_detection_term;
-  }
-
-  /**
-   * @brief Stack the observation matrix once for each measurement in a cell.
-   * @param measurement_count Number of measurements in the cell.
-   * @return Observation matrix with one block per measurement.
-   */
-  static Eigen::MatrixXd MakeStackedObservation(const size_t measurement_count) {
-    Eigen::MatrixXd observation = Eigen::MatrixXd::Zero(
-        static_cast<Eigen::Index>(MotionModel::measurement_size * measurement_count),
-        MotionModel::state_size);
-    for (size_t i = 0u; i < measurement_count; ++i) {
-      const auto& H = MotionModel::GetObservationMatrix();
-      observation.block(static_cast<Eigen::Index>(i * MotionModel::measurement_size), 0,
-                        MotionModel::measurement_size, MotionModel::state_size) = H;
-    }
-    return observation;
-  }
-
-  /**
-   * @brief Compute the Kalman gain, returning no value for an invalid innovation.
-   * @param hypothesis Predicted hypothesis providing the covariance.
-   * @param innovation Innovation covariance of the stacked measurements.
-   * @param observation Stacked observation matrix.
-   * @return The Kalman gain, or no value if the innovation or gain is invalid.
-   */
-  static std::optional<Eigen::MatrixXd> MakeKalmanGain(const PhdHypothesis& hypothesis,
-                                                       const Eigen::MatrixXd& innovation,
-                                                       const Eigen::MatrixXd& observation) {
-    Eigen::LDLT<Eigen::MatrixXd> innovation_ldlt(innovation);
-    if (innovation_ldlt.info() != Eigen::Success || !innovation_ldlt.isPositive() ||
-        !innovation.allFinite()) {
-      return std::nullopt;
-    }
-    Eigen::MatrixXd innovation_inverse =
-        innovation_ldlt.solve(Eigen::MatrixXd::Identity(innovation.rows(), innovation.cols()));
-    if (!innovation_inverse.allFinite()) {
-      return std::nullopt;
-    }
-
-    Eigen::MatrixXd gain =
-        hypothesis.predicted_covariance * observation.transpose() * innovation_inverse;
-    if (!gain.allFinite()) {
-      return std::nullopt;
-    }
-    return gain;
   }
 
   /**
@@ -619,102 +700,6 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
       const auto& indices = partitioner->Partition(measurements);
       partition_indices_.push_back(indices);
     }
-  }
-
-  using StackedMeasurement =
-      std::tuple<Eigen::VectorXd, Eigen::VectorXd, Eigen::MatrixXd, Eigen::MatrixXd>;
-
-  /**
-   * @brief Build stacked measurement, mean, innovation, and noise values for a cell.
-   * @param[in] measurements Measurements to stack.
-   * @param[in] cell_indices Indices of measurements belonging to the cell.
-   * @param[in] hypothesis Hypothesis providing the predicted state and covariance.
-   * @return The stacked values, or no value if the resulting measurement or
-   *         covariance contains non-finite values.
-   */
-  std::optional<StackedMeasurement> MakeStackedMeasurement(
-      const std::vector<Measurement>& measurements, const std::vector<size_t>& cell_indices,
-      const PhdHypothesis& hypothesis) const {
-    constexpr Eigen::Index measurement_size = MotionModel::measurement_size;
-    const Eigen::Index count = static_cast<Eigen::Index>(cell_indices.size());
-    const Eigen::Index stacked_size = count * measurement_size;
-
-    Eigen::VectorXd stacked_measurement(stacked_size);
-    Eigen::VectorXd stacked_mean(stacked_size);
-    Eigen::MatrixXd stacked_innovation = Eigen::MatrixXd::Zero(stacked_size, stacked_size);
-    Eigen::MatrixXd stacked_measurement_noise = Eigen::MatrixXd::Zero(stacked_size, stacked_size);
-
-    const Eigen::MatrixXd predicted_measurement_covariance =
-        MotionModel::GetObservationMatrix() * hypothesis.predicted_covariance *
-        MotionModel::GetObservationMatrix().transpose();
-
-    for (Eigen::Index i = 0; i < count; ++i) {
-      const auto& measurement = measurements[cell_indices[static_cast<size_t>(i)]];
-      const Eigen::Index offset = i * measurement_size;
-      stacked_measurement.segment(offset, measurement_size) = measurement.value;
-      const auto& predicted_state = hypothesis.predicted_state;
-      stacked_mean.segment(offset, measurement_size) =
-          MotionModel::GetObservationMatrix() * predicted_state;
-
-      Eigen::MatrixXd measurement_noise = measurement.covariance;
-      if (measurement_noise.rows() != measurement_size ||
-          measurement_noise.cols() != measurement_size || !measurement_noise.allFinite()) {
-        measurement_noise = Eigen::MatrixXd::Identity(measurement_size, measurement_size) * 1.0e-9;
-      }
-      for (Eigen::Index j = 0; j < count; ++j) {
-        const Eigen::Index column_offset = j * measurement_size;
-        stacked_innovation.block(offset, column_offset, measurement_size, measurement_size) =
-            predicted_measurement_covariance;
-      }
-      stacked_innovation.block(offset, offset, measurement_size, measurement_size) =
-          predicted_measurement_covariance + measurement_noise;
-      stacked_measurement_noise.block(offset, offset, measurement_size, measurement_size) =
-          measurement_noise;
-    }
-
-    if (!stacked_measurement.allFinite() || !stacked_mean.allFinite() ||
-        !stacked_innovation.allFinite()) {
-      return std::nullopt;
-    }
-    return StackedMeasurement{stacked_measurement, stacked_mean, stacked_innovation,
-                              stacked_measurement_noise};
-  }
-
-  /**
-   * @brief Evaluate the log-density of a multivariate normal distribution.
-   * @param[in] value Measurement vector at which to evaluate the density.
-   * @param[in] mean Mean of the distribution.
-   * @param[in] covariance Covariance matrix of the distribution.
-   * @return The log-density, or no value if the inputs or factorization are invalid.
-   */
-  static std::optional<double> LogNormPdfDynamic(const Eigen::VectorXd& value,
-                                                 const Eigen::VectorXd& mean,
-                                                 const Eigen::MatrixXd& covariance) {
-    if (value.size() != mean.size() || covariance.rows() != covariance.cols() ||
-        covariance.rows() != value.size() || !value.allFinite() || !mean.allFinite() ||
-        !covariance.allFinite()) {
-      return std::nullopt;
-    }
-
-    Eigen::LLT<Eigen::MatrixXd> factorization(covariance);
-    if (factorization.info() != Eigen::Success) {
-      return std::nullopt;
-    }
-
-    const Eigen::VectorXd difference = value - mean;
-    const Eigen::VectorXd solved = factorization.solve(difference);
-    if (!solved.allFinite()) {
-      return std::nullopt;
-    }
-    const double log_determinant =
-        2.0 * factorization.matrixL().toDenseMatrix().diagonal().array().log().sum();
-    const double exponent =
-        -0.5 * (static_cast<double>(value.size()) * std::log(2.0 * std::numbers::pi) +
-                log_determinant + difference.dot(solved));
-    if (!std::isfinite(exponent)) {
-      return std::nullopt;
-    }
-    return exponent;
   }
 
   double max_distance_ = 2.0;  ///< [m] Maximum distance for merging hypotheses based on their

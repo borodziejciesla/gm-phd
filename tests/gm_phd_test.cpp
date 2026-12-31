@@ -32,6 +32,30 @@ class MeasurementBirthModel : public mot::BirthModelBase<MotionModel> {
   size_t PredictBirthHypothesesCount() override { return 0u; }
 };
 
+class SingleBirthModel : public mot::BirthModelBase<MotionModel> {
+ protected:
+  ModelHypothesis PredictBirthHypothesisFromMeasurement(const Measurement& measurement) override {
+    ModelHypothesis hypothesis;
+    if (birth_created_) {
+      return hypothesis;
+    }
+
+    birth_created_ = true;
+    hypothesis.weight = 0.25;
+    hypothesis.state(0) = measurement.value(0);
+    hypothesis.state(2) = measurement.value(1);
+    hypothesis.covariance = StateMatrix::Identity();
+    return hypothesis;
+  }
+
+  ModelHypothesis PredictBirthHypothesis() override { return {}; }
+
+  size_t PredictBirthHypothesesCount() override { return 0u; }
+
+ private:
+  bool birth_created_ = false;
+};
+
 TestMeasurement MakeMeasurement(const double x, const double y) {
   TestMeasurement measurement;
   measurement.value << x, y;
@@ -222,8 +246,8 @@ TEST_F(GmPhdTests, TracksMultipleRepeatedDetections) {
 TEST_F(GmPhdTests, TracksFourRepeatedDetections) {
   auto gm_phd_filter = mot::GmPhd<MotionModel, MeasurementBirthModel>();
   const std::vector<TestMeasurement> measurements = {
-      MakeMeasurement(-15.0, -10.0), MakeMeasurement(-5.0, 10.0),
-      MakeMeasurement(5.0, -10.0),  MakeMeasurement(15.0, 10.0)};
+      MakeMeasurement(-15.0, -10.0), MakeMeasurement(-5.0, 10.0), MakeMeasurement(5.0, -10.0),
+      MakeMeasurement(15.0, 10.0)};
 
   for (int frame = 0; frame < 10; ++frame) {
     gm_phd_filter.Run(0.1 * (frame + 1), measurements);
@@ -239,10 +263,8 @@ TEST_F(GmPhdTests, TracksMovingTargetsInSimulation) {
   ASSERT_TRUE(gm_phd_filter.SetCalibrations("merging_threshold", 8.0).has_value());
 
   for (int frame = 0; frame < 12; ++frame) {
-    const auto first_measurement =
-        MakeMeasurement(-12.0 + 0.5 * frame, -6.0 + 0.25 * frame);
-    const auto second_measurement =
-        MakeMeasurement(12.0 - 0.5 * frame, 6.0 - 0.25 * frame);
+    const auto first_measurement = MakeMeasurement(-12.0 + 0.5 * frame, -6.0 + 0.25 * frame);
+    const auto second_measurement = MakeMeasurement(12.0 - 0.5 * frame, 6.0 - 0.25 * frame);
 
     gm_phd_filter.Run(0.1 * (frame + 1), {first_measurement, second_measurement});
 
@@ -251,4 +273,28 @@ TEST_F(GmPhdTests, TracksMovingTargetsInSimulation) {
     EXPECT_TRUE(ObjectsMatchMeasurements(objects, {first_measurement, second_measurement}, 2.0))
         << "frame " << frame;
   }
+}
+
+TEST_F(GmPhdTests, EstimatesHorizontalVelocityForMovingObject) {
+  auto gm_phd_filter = mot::GmPhd<MotionModel, SingleBirthModel>();
+  ASSERT_TRUE(gm_phd_filter.SetCalibrations("extraction_threshold", 0.0).has_value());
+
+  constexpr double time_step = 0.1;
+  constexpr double horizontal_velocity = 5.0;
+  constexpr int frame_count = 20;
+  const double initial_x = -10.0;
+  for (int frame = 0; frame < frame_count; ++frame) {
+    const auto measurement =
+        MakeMeasurement(initial_x + horizontal_velocity * time_step * frame, 2.0);
+    gm_phd_filter.Run(time_step * (frame + 1), {measurement});
+  }
+
+  const auto& objects = gm_phd_filter.GetObjects();
+  ASSERT_FALSE(objects.empty());
+  const double expected_x = initial_x + horizontal_velocity * time_step * (frame_count - 1);
+  const auto closest_object = std::min_element(
+      objects.begin(), objects.end(), [expected_x](const auto& lhs, const auto& rhs) {
+        return std::abs(lhs.value(0) - expected_x) < std::abs(rhs.value(0) - expected_x);
+      });
+  EXPECT_NEAR(closest_object->value(1), horizontal_velocity, 1.0);
 }
