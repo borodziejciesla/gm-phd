@@ -1,0 +1,9 @@
+Checks: >
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  performance-*,
+  concurrency-*,
+  -bugprone-easily-swappable-parameters
+HeaderFilterRegex: '.*/include/.*'
+WarningsAsErrors: 'clang-analyzer-*'
