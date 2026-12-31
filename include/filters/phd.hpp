@@ -252,6 +252,16 @@ class Phd : public CalibratedObject {
    * The pruning step consists of merging close hypotheses and removing those with low weights.
    */
   void Prune(void) {
+    std::stable_sort(working_hypotheses_.begin(), working_hypotheses_.end(),
+                     [](const PhdHypothesis& lhs, const PhdHypothesis& rhs) {
+                       const bool lhs_finite = std::isfinite(lhs.weight);
+                       const bool rhs_finite = std::isfinite(rhs.weight);
+                       if (lhs_finite != rhs_finite) {
+                         return lhs_finite;
+                       }
+                       return lhs_finite && lhs.weight > rhs.weight;
+                     });
+
     std::vector<PhdHypothesis> merged;
     merged.reserve(working_hypotheses_.size());
     const bool prune_before_merging = PruneLowWeightHypothesesBeforeMerging();
