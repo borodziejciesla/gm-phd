@@ -38,7 +38,7 @@ jobs:
         run: >
           gcovr --root . --object-directory build
           --filter 'include/' --filter 'src/'
-          --exclude 'build/_deps/'
+          --exclude 'build/*' --exclude 'tests/*' --exclude 'examples/*'
           --xml-pretty --output build/coverage.xml --print-summary
 
       - name: Upload coverage to Codecov
