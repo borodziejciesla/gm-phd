@@ -515,7 +515,7 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
       }
 
       const MeasurementMatrix precision = noise_factorization.solve(MeasurementMatrix::Identity());
-      const auto diagonal = noise_factorization.matrixL().toDenseMatrix().diagonal();
+      const auto diagonal = noise_factorization.matrixL().toDenseMatrix().diagonal().eval();
       const double log_determinant = 2.0 * diagonal.array().log().sum();
       if (!precision.allFinite() || !std::isfinite(log_determinant)) {
         return std::nullopt;
@@ -546,7 +546,7 @@ class GgiwPhd : public Phd<MotionModel, BirthModelType> {
       within_cluster_scatter += centered_residual.dot(precisions[i] * centered_residual);
     }
     const auto information_diagonal =
-        information_factorization.matrixL().toDenseMatrix().diagonal();
+        information_factorization.matrixL().toDenseMatrix().diagonal().eval();
     const double log_determinant_information = 2.0 * information_diagonal.array().log().sum();
     const double log_determinant_factor = log_determinant_noise + log_determinant_information;
     if (!(within_cluster_scatter >= 0.0) || !std::isfinite(within_cluster_scatter) ||
