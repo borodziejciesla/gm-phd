@@ -25,6 +25,7 @@ TEST(FilterFactoryTests, CreatesGgiwPhdFilter) {
 }
 
 TEST(FilterFactoryTests, RejectsInvalidFilterType) {
+  // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
   EXPECT_THROW(Factory::CreateFilter(static_cast<mot::FilterType>(-1)), std::invalid_argument);
 }
 }  // namespace
