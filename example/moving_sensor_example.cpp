@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -51,6 +52,8 @@ struct ExperimentResult {
   std::vector<std::vector<Filter::Object>> objects_by_scan;
   std::vector<int> object_count;
   std::vector<int> truth_object_count;
+  std::vector<double> detection_count;
+  std::vector<double> processing_time_ms;
   std::vector<double> weights_sum;
   std::vector<double> ospa_scores;
 };
@@ -170,14 +173,13 @@ Filter::Object ObjectToGlobal(const Filter::Object& object, const SensorPose& po
 }
 
 ExperimentResult RunExperiment(const Simulation& simulation) {
-  auto filter = mot::FilterFactory<gm_phd_example::CvMotionModel,
-                                   gm_phd_example::CvBirthModel>::CreateFilter(
-      mot::FilterType::GM_PHD);
+  auto filter =
+      mot::FilterFactory<gm_phd_example::CvMotionModel, gm_phd_example::CvBirthModel>::CreateFilter(
+          mot::FilterType::GM_PHD);
   constexpr double clutter_intensity = 6.0 / (4.0 * clutter_limit * clutter_limit);
-  const auto calibration =
-      filter->SetCalibrations("pd", 1.0, "ps", 0.95, "kappa", clutter_intensity,
-                              "truncation_threshold", 0.01, "merging_threshold", 4.0,
-                              "extraction_threshold", 0.5);
+  const auto calibration = filter->SetCalibrations(
+      "pd", 1.0, "ps", 0.95, "kappa", clutter_intensity, "truncation_threshold", 0.01,
+      "merging_threshold", 4.0, "extraction_threshold", 0.5);
   if (!calibration) {
     throw std::runtime_error("Failed to set filter calibrations: " + calibration.error());
   }
@@ -186,6 +188,8 @@ ExperimentResult RunExperiment(const Simulation& simulation) {
   result.objects_by_scan.reserve(scan_count);
   result.object_count.reserve(scan_count);
   result.truth_object_count.reserve(scan_count);
+  result.detection_count.reserve(scan_count);
+  result.processing_time_ms.reserve(scan_count);
   result.weights_sum.reserve(scan_count);
   result.ospa_scores.reserve(scan_count);
   const auto no_pose_uncertainty = mot::SensorPoseMatrix::Zero();
@@ -207,7 +211,11 @@ ExperimentResult RunExperiment(const Simulation& simulation) {
       filter->MoveSensor(sensor_pose_delta, no_pose_uncertainty);
     }
 
+    const auto run_start = std::chrono::steady_clock::now();
     filter->Run(static_cast<double>(scan + 1u) * dt, simulation.measurements[scan]);
+    const auto run_duration = std::chrono::steady_clock::now() - run_start;
+    result.processing_time_ms.push_back(
+        std::chrono::duration<double, std::milli>(run_duration).count());
 
     std::vector<Filter::Object> global_objects;
     global_objects.reserve(filter->GetObjects().size());
@@ -228,6 +236,7 @@ ExperimentResult RunExperiment(const Simulation& simulation) {
     result.objects_by_scan.push_back(std::move(global_objects));
     result.object_count.push_back(static_cast<int>(filter->GetObjects().size()));
     result.truth_object_count.push_back(static_cast<int>(truth_positions.size()));
+    result.detection_count.push_back(static_cast<double>(simulation.measurements[scan].size()));
     result.weights_sum.push_back(filter->GetWeightsSum());
     result.ospa_scores.push_back(
         mot::OspaDistance(estimated_positions, truth_positions, ospa_cutoff, ospa_order));
@@ -424,9 +433,12 @@ void SavePlots(const Simulation& simulation, const ExperimentResult& result) {
   SaveAndShow(output_directory / "y_vs_time.png");
 
   std::vector<double> scan_times;
+  std::vector<double> scan_indices;
   scan_times.reserve(scan_count);
+  scan_indices.reserve(scan_count);
   for (size_t scan = 0u; scan < scan_count; ++scan) {
     scan_times.push_back(static_cast<double>(scan + 1u) * dt);
+    scan_indices.push_back(static_cast<double>(scan + 1u));
   }
 
   plt::figure_size(1200, 780);
@@ -459,6 +471,29 @@ void SavePlots(const Simulation& simulation, const ExperimentResult& result) {
   plt::ylabel("OSPA [m]");
   PlotSeries(scan_times, result.ospa_scores, "OSPA", "blue", "", "-");
   SaveAndShow(output_directory / "ospa.png");
+
+  const std::vector<double> estimated_object_counts(result.object_count.begin(),
+                                                    result.object_count.end());
+  plt::figure_size(1200, 780);
+  plt::title("GM-PHD execution time per scan (moving sensor)");
+  plt::xlabel("Scan index [-]");
+  plt::ylabel("Filter Run time [ms]");
+  PlotSeries(scan_indices, result.processing_time_ms, "Run time", "darkorange", ".", "-");
+  SaveAndShow(output_directory / "runtime_per_scan.png");
+
+  plt::figure_size(1200, 780);
+  plt::title("GM-PHD execution time vs extracted object count");
+  plt::xlabel("Extracted object count [-]");
+  plt::ylabel("Filter Run time [ms]");
+  PlotSeries(estimated_object_counts, result.processing_time_ms, "Run time", "royalblue", ".");
+  SaveAndShow(output_directory / "runtime_vs_objects.png");
+
+  plt::figure_size(1200, 780);
+  plt::title("GM-PHD execution time vs detections (moving sensor)");
+  plt::xlabel("Total detections per scan [-]");
+  plt::ylabel("Filter Run time [ms]");
+  PlotSeries(result.detection_count, result.processing_time_ms, "Run time", "seagreen", ".");
+  SaveAndShow(output_directory / "runtime_vs_detections.png");
 }
 }  // namespace
 
@@ -468,9 +503,13 @@ int main() {
   const auto mean_ospa =
       std::accumulate(result.ospa_scores.begin(), result.ospa_scores.end(), 0.0) /
       result.ospa_scores.size();
+  const double mean_run_time_ms =
+      std::accumulate(result.processing_time_ms.begin(), result.processing_time_ms.end(), 0.0) /
+      static_cast<double>(result.processing_time_ms.size());
   std::cout << "Moving-sensor run with " << scan_count << " scans\n"
             << "Mean OSPA (c=" << ospa_cutoff << " m, p=" << ospa_order << "): " << mean_ospa
-            << " m\n";
+            << " m\n"
+            << "Mean filter Run time: " << mean_run_time_ms << " ms\n";
   SavePlots(simulation, result);
   return 0;
 }

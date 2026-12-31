@@ -400,6 +400,12 @@ close to the 10 m cutoff occur when the estimate misses or adds objects;
 before or after these transitions, typical localization errors are below
 1 m.
 
+![GGIW-PHD Run time by scan](fig/runtime_per_scan.png)
+
+<!-- ![GGIW-PHD Run time vs extracted object count](fig/runtime_vs_objects.png) -->
+
+<!-- ![GGIW-PHD Run time vs detections](fig/runtime_vs_detections.png) -->
+
 ### Experimental interpretation
 
 The ground truth follows constant-turn-rate trajectories, while the filter
@@ -421,9 +427,10 @@ Run it with:
 ./build/example/gm-phd_example_moving_sensor
 ```
 
-It writes six plots to `fig/moving_sensor/`: global XY trajectories and
+It writes nine plots to `fig/moving_sensor/`: global XY trajectories and
 detections, X and Y coordinates over time, extracted object count, PHD weight
-sum, and OSPA distance.
+sum, OSPA distance, and three filter Run-time plots. Timing covers `Run()`;
+sensor-frame movement, simulation, and plotting are excluded.
 
 ![Moving sensor: global trajectories and detections](fig/moving_sensor/positions_xy.png)
 
@@ -439,6 +446,12 @@ clutter detections, and the host/sensor path, all in global coordinates.
 ![PHD weight sum and ground-truth object count](fig/moving_sensor/phd_weight_sum.png)
 
 ![OSPA distance](fig/moving_sensor/ospa.png)
+
+![Moving-sensor GM-PHD Run time by scan](fig/moving_sensor/runtime_per_scan.png)
+
+<!-- ![Moving-sensor GM-PHD Run time vs extracted object count](fig/moving_sensor/runtime_vs_objects.png) -->
+
+<!-- ![Moving-sensor GM-PHD Run time vs detections](fig/moving_sensor/runtime_vs_detections.png) -->
 
 ### GGIW-PHD extended-object results
 
@@ -464,7 +477,8 @@ model and are therefore sensitive to clutter and measurement association.
 
 The OSPA score includes both localization and cardinality errors. The selected
 parameters and scores are printed when the example runs. This is a reproducible
-synthetic example, not a general performance guarantee.
+synthetic example, not a general performance guarantee. Per-scan timing measures
+the `Run()` call only; simulation, parameter tuning, and plotting are excluded.
 
 ![GGIW-PHD estimated centers and extents, ground-truth paths, and measurements](fig/ggiw/positions_xy.png)
 
@@ -490,6 +504,12 @@ scans):
 ![GGIW-PHD weight sum and ground-truth object count](fig/ggiw/phd_weight_sum.png)
 
 ![GGIW-PHD OSPA distance](fig/ggiw/ospa.png)
+
+![GGIW-PHD Run time by scan](fig/ggiw/runtime_per_scan.png)
+
+<!-- ![GGIW-PHD Run time vs extracted object count](fig/ggiw/runtime_vs_objects.png) -->
+
+<!-- ![GGIW-PHD Run time vs detections](fig/ggiw/runtime_vs_detections.png) -->
 
 ## Requirements
 
@@ -547,7 +567,18 @@ Run the visualization example:
 ```
 
 The example tunes the 50-run configuration, prints scan metrics, and writes
-the six plots to `fig/`.
+the nine plots to `fig/`. It measures the duration of each `Run()` call in
+milliseconds; the timing plots show the selected run and exclude simulation
+generation, parameter tuning, and plotting.
+
+![GM-PHD Run time by scan](fig/runtime_per_scan.png)
+
+![GM-PHD Run time vs extracted object count](fig/runtime_vs_objects.png)
+
+![GM-PHD Run time vs detections](fig/runtime_vs_detections.png)
+
+The performance plots show filter execution time per scan and scatter plots
+against the extracted-object count and total number of detections in each scan.
 
 Run the GGIW-PHD extended-object example:
 
@@ -561,7 +592,7 @@ other objects enter and leave during the run, so two to six are active at a
 time. Each active rectangle is aligned to its object's velocity and produces
 eight perimeter-sampled measurements per scan, with $0.4\,\mathrm{m}$ Gaussian sensor
 noise. Active rectangles are kept spatially separate. It prints extracted
-object estimates and saves seven plots plus an animated GIF to `fig/ggiw/`.
+object estimates and saves ten plots plus an animated GIF to `fig/ggiw/`.
 The plots and GIF include the per-scan extent estimates. The GIF shows the
 ground-truth and estimated rectangles, detections, and estimated centers, with
 one frame every two scans. The example uses a fixed random seed so runs are

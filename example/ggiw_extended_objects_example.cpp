@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <initializer_list>
@@ -159,6 +160,8 @@ struct ExperimentResult {
   std::vector<std::vector<ExtentEstimate>> extent_estimates;
   std::vector<double> object_counts;
   std::vector<double> truth_object_counts;
+  std::vector<double> detection_counts;
+  std::vector<double> processing_time_ms;
   std::vector<double> weights_sum;
   std::vector<double> ospa_scores;
   double mean_ospa = 0.0;
@@ -295,12 +298,18 @@ ExperimentResult RunExperiment(const Simulation& simulation, const FilterParamet
   result.extent_estimates.reserve(scans_to_run);
   result.object_counts.reserve(scans_to_run);
   result.truth_object_counts.reserve(scans_to_run);
+  result.detection_counts.reserve(scans_to_run);
+  result.processing_time_ms.reserve(scans_to_run);
   result.weights_sum.reserve(scans_to_run);
   result.ospa_scores.reserve(scans_to_run);
 
   for (size_t scan = 0u; scan < scans_to_run; ++scan) {
     const auto& scan_data = simulation.scans.at(scan);
+    const auto run_start = std::chrono::steady_clock::now();
     filter.Run(static_cast<double>(scan + 1u) * dt, scan_data.measurements);
+    const auto run_duration = std::chrono::steady_clock::now() - run_start;
+    result.processing_time_ms.push_back(
+        std::chrono::duration<double, std::milli>(run_duration).count());
 
     const auto& objects = filter.GetObjects();
     result.estimates.push_back(objects);
@@ -320,6 +329,7 @@ ExperimentResult RunExperiment(const Simulation& simulation, const FilterParamet
     result.extent_estimates.push_back(std::move(extent_estimates));
     result.object_counts.push_back(static_cast<double>(objects.size()));
     result.truth_object_counts.push_back(static_cast<double>(scan_data.truth.size()));
+    result.detection_counts.push_back(static_cast<double>(scan_data.measurements.size()));
     result.weights_sum.push_back(filter.GetWeightsSum());
 
     std::vector<mot::OspaPosition> estimated_positions;
@@ -339,7 +349,7 @@ ExperimentResult RunExperiment(const Simulation& simulation, const FilterParamet
       std::cout << "scan " << scan + 1u << ": " << scan_data.measurements.size()
                 << " measurements, " << objects.size() << " extracted objects, OSPA "
                 << result.ospa_scores.back() << " m, " << result.extent_estimates.back().size()
-                << " extent estimates\n";
+                << " extent estimates, Filter Run " << result.processing_time_ms.back() << " ms\n";
     }
   }
 
@@ -365,7 +375,7 @@ FilterParameters TuneParameters(const std::vector<Simulation>& simulations) {
   double best_score = EvaluateParameters(best, simulations, tuning_scan_count);
   std::cout << "Initial mean OSPA: " << best_score << " m\n";
 
-  const auto tune_parameter = [&](const std::string& name, double FilterParameters::* parameter,
+  const auto tune_parameter = [&](const std::string& name, double FilterParameters::*parameter,
                                   const std::initializer_list<double> candidates) {
     auto parameter_best = best;
     auto parameter_best_score = best_score;
@@ -576,7 +586,9 @@ void SavePlots(const ExperimentResult& result) {
   std::vector<double> clutter_x;
   std::vector<double> clutter_y;
   std::vector<double> scan_times;
+  std::vector<double> scan_indices;
   scan_times.reserve(scan_count);
+  scan_indices.reserve(scan_count);
   const double separator = std::numeric_limits<double>::quiet_NaN();
 
   for (const auto& object : GetExtendedObjects()) {
@@ -594,6 +606,7 @@ void SavePlots(const ExperimentResult& result) {
   for (size_t scan = 0u; scan < scan_count; ++scan) {
     const double time = static_cast<double>(scan + 1u) * dt;
     scan_times.push_back(time);
+    scan_indices.push_back(static_cast<double>(scan + 1u));
     for (const auto& object : result.estimates.at(scan)) {
       estimate_x.push_back(object.value(0));
       estimate_y.push_back(object.value(2));
@@ -702,6 +715,27 @@ void SavePlots(const ExperimentResult& result) {
   PlotSeries(scan_times, result.ospa_scores, "OSPA", "blue", "", "-");
   SavePlot(output_directory / "ospa.png");
 
+  plt::figure_size(1200, 780);
+  plt::title("GGIW-PHD execution time per scan");
+  plt::xlabel("Scan index [-]");
+  plt::ylabel("Filter Run time [ms]");
+  PlotSeries(scan_indices, result.processing_time_ms, "Run time", "darkorange", ".", "-");
+  SavePlot(output_directory / "runtime_per_scan.png");
+
+  plt::figure_size(1200, 780);
+  plt::title("GGIW-PHD execution time vs extracted object count");
+  plt::xlabel("Extracted object count [-]");
+  plt::ylabel("Filter Run time [ms]");
+  PlotSeries(result.object_counts, result.processing_time_ms, "Run time", "royalblue", ".");
+  SavePlot(output_directory / "runtime_vs_objects.png");
+
+  plt::figure_size(1200, 780);
+  plt::title("GGIW-PHD execution time vs detections");
+  plt::xlabel("Total detections per scan [-]");
+  plt::ylabel("Filter Run time [ms]");
+  PlotSeries(result.detection_counts, result.processing_time_ms, "Run time", "seagreen", ".");
+  SavePlot(output_directory / "runtime_vs_detections.png");
+
   std::vector<double> estimated_mean_lengths;
   std::vector<double> estimated_mean_widths;
   std::vector<double> truth_mean_lengths;
@@ -764,6 +798,9 @@ int main() {
             << random_seed << ")\n";
   const auto best_parameters = TuneParameters(simulations);
   const auto best_result = RunExperiment(simulations.front(), best_parameters, true);
+  const double mean_run_time_ms = std::accumulate(best_result.processing_time_ms.begin(),
+                                                  best_result.processing_time_ms.end(), 0.0) /
+                                  static_cast<double>(best_result.processing_time_ms.size());
   std::cout << "Selected parameters: pd=" << best_parameters.pd << ", ps=" << best_parameters.ps
             << ", kappa=" << best_parameters.kappa << ", gamma=" << best_parameters.gamma
             << ", max_distance=" << best_parameters.max_distance
@@ -771,7 +808,8 @@ int main() {
             << ", merging_threshold=" << best_parameters.merging_threshold
             << ", extraction_threshold=" << best_parameters.extraction_threshold << '\n'
             << "Mean OSPA on selected plot run (c=" << ospa_cutoff << " m, p=" << ospa_order
-            << "): " << best_result.mean_ospa << " m\n";
+            << "): " << best_result.mean_ospa << " m\n"
+            << "Mean filter Run time: " << mean_run_time_ms << " ms\n";
   SavePlots(best_result);
   return 0;
 }
