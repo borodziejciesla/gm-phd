@@ -214,6 +214,7 @@ filter->SetCalibrations(
     "kappa", 0.01,
     "truncation_threshold", 0.01,
     "merging_threshold", 4.0,
+    "gating_threshold", 9.21,
     "extraction_threshold", 0.5);
 ```
 
@@ -224,6 +225,7 @@ filter->SetCalibrations(
 | `kappa` | Clutter intensity |
 | `truncation_threshold` | Weight threshold for pruning |
 | `merging_threshold` | Mahalanobis threshold for merging |
+| `gating_threshold` | GM-PHD Mahalanobis-squared threshold for associating measurements (default 9.21, 99% for 2D measurements) |
 | `extraction_threshold` | Minimum weight for object extraction |
 
 `SetCalibrations()` accepts name/value pairs and returns `std::expected`. An

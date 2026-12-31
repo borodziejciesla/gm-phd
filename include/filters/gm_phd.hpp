@@ -9,6 +9,7 @@
 #include <numeric>
 #include <random>
 #include <ranges>
+#include <stdexcept>
 #include <tuple>
 #include <vector>
 
@@ -61,6 +62,8 @@ class GmPhd : public Phd<MotionModel, BirthModelType> {
                               std::numeric_limits<double>::max());
     this->RegisterCalibration("merging_threshold", this->merging_threshold_, 0.0,
                               std::numeric_limits<double>::max());
+    this->RegisterCalibration("gating_threshold", this->gating_threshold_, 0.0,
+                              std::numeric_limits<double>::max());
     this->RegisterCalibration("extraction_threshold", this->extraction_threshold_, 0.0,
                               std::numeric_limits<double>::max());
   }
@@ -80,19 +83,44 @@ class GmPhd : public Phd<MotionModel, BirthModelType> {
    * update step.
    */
   void MakeMeasurementUpdate(const std::vector<Measurement>& measurements) {
+    if (measurements.empty()) {
+      return;
+    }
+
+    for (const auto& measurement : measurements) {
+      if (!measurement.value.allFinite()) {
+        throw std::invalid_argument("GM-PHD received a non-finite measurement");
+      }
+    }
+    for (const auto& hypothesis : this->working_hypotheses_) {
+      if (!hypothesis.predicted_measurement.allFinite() ||
+          !hypothesis.innovation_matrix.allFinite()) {
+        throw std::domain_error("GM-PHD prediction produced non-finite measurement statistics");
+      }
+      Eigen::LLT<typename Base::MeasurementMatrix> innovation_factorization(
+          hypothesis.innovation_matrix);
+      if (innovation_factorization.info() != Eigen::Success) {
+        throw std::domain_error("GM-PHD innovation covariance must be positive definite");
+      }
+    }
+
     std::vector<PhdHypothesis> measurement_hypotheses;
     for (const auto& z : measurements) {
       std::vector<PhdHypothesis> new_hypothseses;
       new_hypothseses.reserve(this->working_hypotheses_.size());
 
       auto create_new = [this, &z, &new_hypothseses](PhdHypothesis& hypothesis) {
-        // Measure distance - if too far, skip update
-        const auto distance_x =
-            MotionModel::StateX(hypothesis) - MotionModel::MeasurementX(z.value);
-        const auto distance_y =
-            MotionModel::StateY(hypothesis) - MotionModel::MeasurementY(z.value);
-
-        if (std::pow(distance_x, 2) + std::pow(distance_y, 2) > 25.0) {
+        const auto residual = z.value - hypothesis.predicted_measurement;
+        if (!residual.allFinite()) {
+          return;
+        }
+        Eigen::LLT<typename Base::MeasurementMatrix> innovation_factorization(
+            hypothesis.innovation_matrix);
+        if (innovation_factorization.info() != Eigen::Success) {
+          return;
+        }
+        const double mahalanobis_distance = residual.dot(innovation_factorization.solve(residual));
+        if (!std::isfinite(mahalanobis_distance) || mahalanobis_distance > gating_threshold_) {
           return;
         }
 
@@ -123,6 +151,9 @@ class GmPhd : public Phd<MotionModel, BirthModelType> {
     this->working_hypotheses_.insert(this->working_hypotheses_.end(),
                                      measurement_hypotheses.begin(), measurement_hypotheses.end());
   }
+
+ private:
+  double gating_threshold_ = 9.21;  ///< [-] Squared Mahalanobis threshold for 2D 99% gating
 };
 };  //  namespace mot
 

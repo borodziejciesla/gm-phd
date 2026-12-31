@@ -143,6 +143,25 @@ TEST_F(GmPhdTests, ConstructorTest) {
   auto gm_phd_filter = mot::GmPhd<MotionModel, mot::BirthModelDummy>();
 
   EXPECT_EQ(gm_phd_filter.GetCalibration<double>("pd").value(), 0.8);
+  EXPECT_DOUBLE_EQ(gm_phd_filter.GetCalibration<double>("gating_threshold").value(), 9.21);
+}
+
+TEST_F(GmPhdTests, MahalanobisGateUsesConfigurableThreshold) {
+  auto tightly_gated_filter = mot::GmPhd<MotionModel, SingleBirthModel>();
+  ASSERT_TRUE(tightly_gated_filter.SetCalibrations("pd", 1.0, "extraction_threshold", 0.0,
+                                                   "gating_threshold", 1.0));
+
+  auto permissive_filter = mot::GmPhd<MotionModel, SingleBirthModel>();
+  ASSERT_TRUE(permissive_filter.SetCalibrations("pd", 1.0, "extraction_threshold", 0.0,
+                                                "gating_threshold", 10.0));
+
+  for (auto* filter : {&tightly_gated_filter, &permissive_filter}) {
+    filter->Run(0.1, {MakeMeasurement(0.0, 0.0)});
+    filter->Run(0.2, {MakeMeasurement(2.0, 0.0)});
+  }
+
+  EXPECT_TRUE(tightly_gated_filter.GetObjects().empty());
+  EXPECT_FALSE(permissive_filter.GetObjects().empty());
 }
 
 TEST_F(GmPhdTests, NoInputTest) {
